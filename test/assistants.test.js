@@ -34,7 +34,8 @@ test('assistants: create, list, edit, and stay private to their owner', async ()
 
 test('an assistant chat uses its persona and only its own memory', async () => {
   await ctx.api('POST', '/v1/memories', { token: owner.token, body: { text: 'Owen drinks tea' } });
-  const a = (await ctx.api('POST', '/v1/assistants', { token: owner.token, body: { name: 'Nova', persona: 'You are a space pilot.', appearance: 'silver hair' } })).json;
+  const a = (await ctx.api('POST', '/v1/assistants', { token: owner.token, body: { name: 'Nova', persona: 'You are a space pilot.', appearance: 'silver hair', read_main_memory: false } })).json;
+  assert.equal(a.read_main_memory, false);
   await ctx.api('POST', `/v1/assistants/${a.id}/memories`, { token: owner.token, body: { text: 'Owen flew with Nova once' } });
   const chat = (await ctx.api('POST', '/v1/chats', { token: owner.token, body: { assistant_id: a.id } })).json;
   assert.equal(chat.assistant_id, a.id);
@@ -92,4 +93,35 @@ test('deleting an assistant removes its chats and memory', async () => {
   assert.equal((await ctx.api('DELETE', `/v1/assistants/${a.id}`, { token: owner.token })).status, 204);
   assert.equal((await ctx.api('GET', `/v1/chats/${chat.id}`, { token: owner.token })).status, 404);
   assert.equal((await ctx.api('GET', `/v1/assistants/${a.id}`, { token: owner.token })).status, 404);
+});
+
+test('an assistant can read your main memory but only writes to its own', async () => {
+  const a = (await ctx.api('POST', '/v1/assistants', { token: owner.token, body: { name: 'Reader', persona: 'Kind.' } })).json;
+  assert.equal(a.read_main_memory, true);
+  await ctx.api('POST', '/v1/memories', { token: owner.token, body: { text: 'Owen lives in Wisconsin' } });
+  const chat = (await ctx.api('POST', '/v1/chats', { token: owner.token, body: { assistant_id: a.id } })).json;
+  await sse(ctx, `/v1/chats/${chat.id}/messages`, { token: owner.token, method: 'POST', body: { text: 'hi reader', stream: true } });
+  const req = llm.state.requests.filter((b) => sys(b).includes('You are Reader')).at(-1);
+  assert.match(sys(req), /Owen lives in Wisconsin/);
+  await ctx.api('POST', `/v1/assistants/${a.id}/memories`, { token: owner.token, body: { text: 'private to Reader' } });
+  assert.equal((await ctx.api('GET', '/v1/memories', { token: owner.token })).json.memories.some((m) => /private to Reader/.test(m.text)), false);
+  const off = await ctx.api('PATCH', `/v1/assistants/${a.id}`, { token: owner.token, body: { read_main_memory: false } });
+  assert.equal(off.json.read_main_memory, false);
+});
+
+test('an assistant has a picture that can be set, fetched and removed', async () => {
+  const a = (await ctx.api('POST', '/v1/assistants', { token: owner.token, body: { name: 'Pic' } })).json;
+  assert.equal(a.has_avatar, false);
+  assert.equal((await ctx.api('GET', `/v1/assistants/${a.id}/avatar`, { token: owner.token })).status, 404);
+  const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==', 'base64');
+  const put = await fetch(ctx.base + `/v1/assistants/${a.id}/avatar`, { method: 'PUT', headers: { Authorization: `Bearer ${owner.token}`, 'Content-Type': 'image/png' }, body: png });
+  assert.equal(put.status, 200);
+  assert.equal((await put.json()).has_avatar, true);
+  const got = await fetch(ctx.base + `/v1/assistants/${a.id}/avatar`, { headers: { Authorization: `Bearer ${owner.token}` } });
+  assert.equal(got.headers.get('content-type'), 'image/png');
+  assert.equal(Buffer.from(await got.arrayBuffer()).length, png.length);
+  const bad = await fetch(ctx.base + `/v1/assistants/${a.id}/avatar`, { method: 'PUT', headers: { Authorization: `Bearer ${owner.token}`, 'Content-Type': 'text/plain' }, body: 'x' });
+  assert.equal(bad.status, 400);
+  assert.equal((await ctx.api('DELETE', `/v1/assistants/${a.id}/avatar`, { token: owner.token })).status, 204);
+  assert.equal((await ctx.api('GET', `/v1/assistants/${a.id}`, { token: owner.token })).json.has_avatar, false);
 });

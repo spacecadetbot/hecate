@@ -1,6 +1,6 @@
 import fs from 'node:fs';
 import { err, newId, now, iso, parseJson, slugify, truncate } from './util.js';
-import { Reply, created, openSSE } from './http.js';
+import { Reply, created, openSSE, readBody } from './http.js';
 import { EVENT_TYPES, isTerminal } from './runs.js';
 import { TIERS } from './servers.js';
 
@@ -317,7 +317,8 @@ export function registerRoutes(r, app) {
   r.get('/v1/agents/:id/status', async (c) => hermes.status(getAgent(c.params.id, c.user)));
 
   // ---------- assistants (characters: a persona, an appearance, and a private memory) ----------
-  const assistantPub = (a) => ({ id: a.id, name: a.name, persona: a.persona, appearance: a.appearance, created_at: iso(a.created_at), updated_at: iso(a.updated_at) });
+  const avatarFile = (id) => `${config.dataDir}/avatars/${id}`;
+  const assistantPub = (a) => ({ id: a.id, name: a.name, persona: a.persona, appearance: a.appearance, read_main_memory: Boolean(a.read_main_memory), has_avatar: Boolean(a.avatar_mime), avatar_version: a.avatar_updated_at ?? null, created_at: iso(a.created_at), updated_at: iso(a.updated_at) });
   const getAssistant = (id, user) => {
     const a = db.get('SELECT * FROM assistants WHERE id = ?', id);
     if (!a || a.user_id !== user.id) throw err(404, 'not_found', 'Assistant not found');
@@ -329,8 +330,8 @@ export function registerRoutes(r, app) {
     const name = str(b.name ?? '', 'name', 80).trim();
     if (!name) throw err(400, 'invalid_request', 'name is required');
     const id = newId('ast');
-    db.run('INSERT INTO assistants(id, user_id, name, persona, appearance, created_at, updated_at) VALUES(?,?,?,?,?,?,?)',
-      id, c.user.id, name, str(b.persona ?? '', 'persona', 30000), str(b.appearance ?? '', 'appearance', 4000), now(), now());
+    db.run('INSERT INTO assistants(id, user_id, name, persona, appearance, read_main_memory, created_at, updated_at) VALUES(?,?,?,?,?,?,?,?)',
+      id, c.user.id, name, str(b.persona ?? '', 'persona', 30000), str(b.appearance ?? '', 'appearance', 4000), b.read_main_memory === false ? 0 : 1, now(), now());
     return created(assistantPub(db.get('SELECT * FROM assistants WHERE id = ?', id)));
   });
   r.get('/v1/assistants/:id', (c) => assistantPub(getAssistant(c.params.id, c.user)));
@@ -338,17 +339,36 @@ export function registerRoutes(r, app) {
     const a = getAssistant(c.params.id, c.user); const b = c.body;
     const name = 'name' in b ? str(b.name, 'name', 80).trim() : a.name;
     if (!name) throw err(400, 'invalid_request', 'name is required');
-    db.run('UPDATE assistants SET name=?, persona=?, appearance=?, updated_at=? WHERE id=?', name,
-      'persona' in b ? str(b.persona ?? '', 'persona', 30000) : a.persona, 'appearance' in b ? str(b.appearance ?? '', 'appearance', 4000) : a.appearance, now(), a.id);
+    db.run('UPDATE assistants SET name=?, persona=?, appearance=?, read_main_memory=?, updated_at=? WHERE id=?', name,
+      'persona' in b ? str(b.persona ?? '', 'persona', 30000) : a.persona, 'appearance' in b ? str(b.appearance ?? '', 'appearance', 4000) : a.appearance,
+      'read_main_memory' in b ? Boolean(b.read_main_memory) : a.read_main_memory, now(), a.id);
     return assistantPub(db.get('SELECT * FROM assistants WHERE id = ?', a.id));
   });
   r.delete('/v1/assistants/:id', (c) => {
     const a = getAssistant(c.params.id, c.user);
     for (const chat of db.all('SELECT * FROM chats WHERE assistant_id = ?', a.id)) deleteChat(chat);
+    fs.rmSync(avatarFile(a.id), { force: true });
     db.tx(() => {
       db.run('DELETE FROM memories WHERE assistant_id = ?', a.id);
       db.run('DELETE FROM assistants WHERE id = ?', a.id);
     });
+  });
+  r.put('/v1/assistants/:id/avatar', async (c) => {
+    const a = getAssistant(c.params.id, c.user);
+    const mime = String(c.req.headers['content-type'] ?? '').split(';')[0].trim().toLowerCase();
+    if (!['image/jpeg', 'image/png', 'image/webp', 'image/heic'].includes(mime)) throw err(400, 'invalid_request', 'The picture must be a JPEG, PNG, WebP or HEIC image');
+    const buf = await readBody(c.req, 8_000_000);
+    if (!buf.length) throw err(400, 'invalid_request', 'The picture is empty');
+    fs.mkdirSync(`${config.dataDir}/avatars`, { recursive: true });
+    fs.writeFileSync(avatarFile(a.id), buf);
+    db.run('UPDATE assistants SET avatar_mime = ?, avatar_updated_at = ?, updated_at = ? WHERE id = ?', mime, now(), now(), a.id);
+    return assistantPub(db.get('SELECT * FROM assistants WHERE id = ?', a.id));
+  }, { raw: true });
+  r.get('/v1/assistants/:id/avatar', (c) => { const a = getAssistant(c.params.id, c.user); if (!a.avatar_mime) throw err(404, 'not_found', 'No picture'); serveFile(c, avatarFile(a.id), a.avatar_mime, 'avatar'); });
+  r.delete('/v1/assistants/:id/avatar', (c) => {
+    const a = getAssistant(c.params.id, c.user);
+    fs.rmSync(avatarFile(a.id), { force: true });
+    db.run('UPDATE assistants SET avatar_mime = NULL, avatar_updated_at = NULL, updated_at = ? WHERE id = ?', now(), a.id);
   });
   r.get('/v1/assistants/:id/memories', (c) => { const a = getAssistant(c.params.id, c.user); return { memories: memory.list(c.user.id, { q: c.query.q, assistantId: a.id, limit: int(c.query.limit, 100, 1, 500), offset: int(c.query.offset, 0, 0, 1e9) }) }; });
   r.post('/v1/assistants/:id/memories', async (c) => {

@@ -235,6 +235,15 @@ paths:
       requestBody: { content: { application/json: { schema: { $ref: '#/components/schemas/AssistantInput' } } } }
       responses: { '200': { description: Assistant, content: { application/json: { schema: { $ref: '#/components/schemas/Assistant' } } } } }
     delete: { tags: [Assistants], summary: Delete an assistant together with its chats and private memory, responses: { '204': { description: Deleted } } }
+  /v1/assistants/{id}/avatar:
+    parameters: [{ $ref: '#/components/parameters/Id' }]
+    get: { tags: [Assistants], summary: The assistant's picture, responses: { '200': { description: Image }, '404': { description: No picture } } }
+    put:
+      tags: [Assistants]
+      summary: Set the assistant's picture (send the image bytes with a JPEG, PNG, WebP or HEIC content type; up to 8 MB)
+      requestBody: { required: true, content: { image/png: { schema: { type: string, format: binary } }, image/jpeg: { schema: { type: string, format: binary } } } }
+      responses: { '200': { description: Assistant, content: { application/json: { schema: { $ref: '#/components/schemas/Assistant' } } } } }
+    delete: { tags: [Assistants], summary: Remove the picture, responses: { '204': { description: Removed } } }
   /v1/assistants/{id}/memories:
     parameters: [{ $ref: '#/components/parameters/Id' }]
     get: { tags: [Assistants], summary: What this assistant remembers (separate from your own memory), responses: { '200': { description: Memories, content: { application/json: { schema: { type: object, properties: { memories: { type: array, items: { $ref: '#/components/schemas/Memory' } } } } } } } } }
@@ -430,10 +439,10 @@ components:
       properties: { id: { type: string }, name: { type: string }, base_url: { type: string }, default_tier: { $ref: '#/components/schemas/Tier' }, enabled: { type: boolean }, status: { type: string }, latency_ms: { type: integer, nullable: true }, last_checked_at: { type: string, nullable: true }, last_ok_at: { type: string, nullable: true }, last_error: { type: string, nullable: true }, has_api_key: { type: boolean }, model_count: { type: integer } }
     Assistant:
       type: object
-      properties: { id: { type: string }, name: { type: string }, persona: { type: string }, appearance: { type: string, description: Added to image prompts when the picture shows the assistant }, created_at: { type: string, format: date-time }, updated_at: { type: string, format: date-time } }
+      properties: { id: { type: string }, name: { type: string }, persona: { type: string }, appearance: { type: string, description: Added to image prompts when the picture shows the assistant }, read_main_memory: { type: boolean }, has_avatar: { type: boolean }, avatar_version: { type: integer, nullable: true }, created_at: { type: string, format: date-time }, updated_at: { type: string, format: date-time } }
     AssistantInput:
       type: object
-      properties: { name: { type: string }, persona: { type: string, description: Who the assistant is, like a soul.md }, appearance: { type: string } }
+      properties: { name: { type: string }, persona: { type: string, description: Who the assistant is, like a soul.md }, appearance: { type: string }, read_main_memory: { type: boolean, description: Also read your main memory (default true); it only ever writes to its own } }
     Agent:
       type: object
       properties: { id: { type: string }, name: { type: string }, description: { type: string, nullable: true }, persona: { type: string, nullable: true }, tier: { type: string, nullable: true }, model_id: { type: string, nullable: true }, tools: { type: array, items: { type: string } }, hermes_profile: { type: string, description: 'Hidden from the UI; defaults to <user>--<agent>. The profile must exist in Hermes.' }, has_api_key: { type: boolean }, enabled: { type: boolean }, created_at: { type: string }, updated_at: { type: string } }

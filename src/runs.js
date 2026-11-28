@@ -278,6 +278,11 @@ export class RunManager {
       if (user.display_name) system += `\n\nThe user's name is ${user.display_name}.`;
       const mem = await this.memory.search(user.id, userMsg.text, 8, assistant?.id ?? null);
       if (mem.length) system += `\n\n${assistant ? `What you (${assistant.name}) remember` : 'What you know about the user'} (long-term memory; use it naturally, never recite it as a list):\n${mem.map((m) => `- ${m}`).join('\n')}`;
+      // An assistant may also read the user's main memory (read only: what it learns is saved to its own memory).
+      if (assistant?.read_main_memory) {
+        const main = await this.memory.search(user.id, userMsg.text, 6, null);
+        if (main.length) system += `\n\nWhat is known about the user from their other chats (background; use it naturally, never recite it as a list):\n${main.map((m) => `- ${m}`).join('\n')}`;
+      }
     }
     const rows = this.db.all("SELECT * FROM messages WHERE chat_id = ? AND seq < ? AND role IN ('user','assistant') AND status = 'complete' ORDER BY seq DESC LIMIT 200", chat.id, userMsg.seq);
     const ids = rows.map((r) => r.id);
