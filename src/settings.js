@@ -2,7 +2,7 @@ import { parseJson } from './util.js';
 
 const SECRET_KEYS = new Set(['hermes_key_enc', 'search_key_enc']);
 // Kept by the gateway itself, not editable through PATCH /v1/admin/settings.
-const INTERNAL_KEYS = new Set(['search_usage']);
+const INTERNAL_KEYS = new Set(['search_usage', 'image_comfy_workflow']);
 
 export class Settings {
   constructor(db, config) {
@@ -40,7 +40,10 @@ export class Settings {
       search_usage: { month: '', count: 0 },
       // Image generation (Draw Things on a Mac, HTTP API server). Off until the owner adds the address and turns it on.
       image_enabled: false,
-      image_url: '',
+      image_provider: 'drawthings',   // drawthings | comfyui
+      image_url: '',                  // Draw Things address
+      image_comfy_url: '',            // ComfyUI address
+      image_comfy_workflow: '',       // ComfyUI workflow in API format (JSON text)
       image_width: 1024,
       image_height: 1024,
       image_steps: 0,             // 0 = whatever Draw Things uses by default

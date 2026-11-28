@@ -162,10 +162,17 @@ export function registerAdmin(r, app) {
     };
     const width = int('width', 256, 2048), height = int('height', 256, 2048), steps = int('steps', 0, 150);
     let message = null;
-    if (typeof b.url === 'string') {
-      if (b.url.trim() === '') { settings.set('image_url', ''); settings.set('image_enabled', false); message = 'Address removed.'; }
-      else { settings.set('image_url', await images.test(b.url)); message = 'Draw Things answered.'; }
+    if (b.provider !== undefined) {
+      if (!['drawthings', 'comfyui'].includes(b.provider)) throw err(400, 'invalid_request', 'provider must be drawthings or comfyui');
+      if (b.provider !== images.provider) { settings.set('image_provider', b.provider); settings.set('image_enabled', false); }
     }
+    if (typeof b.workflow === 'string') { images.setWorkflow(b.workflow); message = 'Workflow saved.'; }
+    if (typeof b.url === 'string') {
+      const name = images.provider === 'comfyui' ? 'ComfyUI' : 'Draw Things';
+      if (b.url.trim() === '') { settings.set(images.urlKey, ''); settings.set('image_enabled', false); message = 'Address removed.'; }
+      else { settings.set(images.urlKey, await images.test(b.url)); message = `${name} answered.`; }
+    }
+    if (b.enabled && images.provider === 'comfyui' && !images.workflowSet) throw err(400, 'image_not_configured', 'Add a ComfyUI workflow first');
     if (b.enabled !== undefined) {
       if (b.enabled && !images.url) throw err(400, 'image_not_configured', 'Add the Draw Things address first');
       settings.set('image_enabled', Boolean(b.enabled));

@@ -1,18 +1,19 @@
 import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
-import { boot, login, sse, types, startFakeLLM, startFakeDrawThings } from './helpers.js';
+import { boot, login, sse, types, startFakeLLM, startFakeDrawThings, startFakeComfy } from './helpers.js';
 
-let ctx, llm, dt, owner;
+let ctx, llm, dt, comfy, owner;
 
 before(async () => {
   dt = await startFakeDrawThings();
+  comfy = await startFakeComfy();
   llm = await startFakeLLM({ models: ['gemma-4-e4b-it'] });
   ctx = await boot();
   owner = await login(ctx, 'owen');
   await ctx.api('POST', '/v1/admin/servers', { token: owner.token, body: { name: 'fake', base_url: llm.url, default_tier: 'fast' } });
   await new Promise((r) => setTimeout(r, 1200));
 });
-after(async () => { await ctx.close(); await llm.close(); await dt.close(); });
+after(async () => { await ctx.close(); await llm.close(); await dt.close(); await comfy.close(); });
 
 test('image generation starts off and needs an address that answers', async () => {
   const st = await ctx.api('GET', '/v1/admin/image', { token: owner.token });
@@ -67,4 +68,59 @@ test('a failed drawing is explained, and image can be turned off for one message
   const off = await sse(ctx, `/v1/chats/${c}/messages`, { token: owner.token, method: 'POST', body: { text: 'DRAWME no', stream: true, image: false } });
   assert.ok(!types(off.events).includes('tool.started'));
   assert.equal(dt.state.requests.length, n);
+});
+
+const WORKFLOW = {
+  3: { class_type: 'KSampler', inputs: { seed: 5, steps: 20, positive: ['6', 0], negative: ['7', 0], latent_image: ['5', 0], model: ['4', 0] } },
+  4: { class_type: 'CheckpointLoaderSimple', inputs: { ckpt_name: 'flux.safetensors' } },
+  5: { class_type: 'EmptyLatentImage', inputs: { width: 832, height: 1216, batch_size: 1 } },
+  6: { class_type: 'CLIPTextEncode', inputs: { text: 'placeholder text', clip: ['4', 1] } },
+  7: { class_type: 'CLIPTextEncode', inputs: { text: 'ugly', clip: ['4', 1] } },
+  9: { class_type: 'SaveImage', inputs: { filename_prefix: 'hecate', images: ['8', 0] } },
+};
+
+test('ComfyUI: a workflow is checked, saved, and used with the prompt filled in', async () => {
+  const put = (body) => ctx.api('PUT', '/v1/admin/image', { token: owner.token, body });
+  assert.equal((await put({ provider: 'nope' })).status, 400);
+  const sw = await put({ provider: 'comfyui' });
+  assert.equal(sw.json.provider, 'comfyui');
+  assert.equal(sw.json.enabled, false, 'switching starts from off');
+  assert.equal((await put({ enabled: true })).status, 400);
+  const bad = await put({ workflow: JSON.stringify({ nodes: [], links: [] }) });
+  assert.equal(bad.status, 400);
+  assert.match(bad.json.error.message, /API Format/);
+  assert.equal((await put({ workflow: '{not json' })).status, 400);
+  assert.equal((await put({ workflow: JSON.stringify({ 1: { class_type: 'Foo', inputs: {} } }) })).status, 400);
+  const ok = await put({ workflow: JSON.stringify(WORKFLOW), url: comfy.url, enabled: true });
+  assert.equal(ok.status, 200);
+  assert.equal(ok.json.workflow_set, true);
+  assert.equal(ok.json.workflow_info.prompt_node, '6');
+  assert.equal(ok.json.workflow_info.negative_node, '7');
+  const c = (await ctx.api('POST', '/v1/chats', { token: owner.token, body: {} })).json.id;
+  const r = await sse(ctx, `/v1/chats/${c}/messages`, { token: owner.token, method: 'POST', body: { text: 'DRAWME comfy', stream: true } });
+  assert.equal(r.events.at(-1).type, 'run.completed');
+  const sent = comfy.state.posted.at(-1);
+  assert.match(sent['6'].inputs.text, /^a red lexus at night, neon/);
+  assert.equal(sent['7'].inputs.text, 'blurry', 'the negative prompt from settings replaces the workflow one');
+  assert.notEqual(sent['3'].inputs.seed, 5, 'a fresh seed each time');
+  assert.equal(sent['5'].inputs.width, 832, 'the workflow decides the size');
+  const msgs = (await ctx.api('GET', `/v1/chats/${c}/messages`, { token: owner.token })).json.messages;
+  assert.equal(msgs[1].attachments.length, 1);
+  assert.equal(msgs[1].attachments[0].mime, 'image/png');
+});
+
+test('ComfyUI: placeholders win, and a rejected workflow is explained', async () => {
+  const wf = JSON.parse(JSON.stringify(WORKFLOW));
+  wf['6'].inputs.text = 'masterpiece, {{prompt}}, sharp';
+  const ok = await ctx.api('PUT', '/v1/admin/image', { token: owner.token, body: { workflow: JSON.stringify(wf), negative_prompt: '' } });
+  assert.equal(ok.json.workflow_info.uses_placeholder, true);
+  const c = (await ctx.api('POST', '/v1/chats', { token: owner.token, body: {} })).json.id;
+  await sse(ctx, `/v1/chats/${c}/messages`, { token: owner.token, method: 'POST', body: { text: 'DRAWME again', stream: true } });
+  assert.match(comfy.state.posted.at(-1)['6'].inputs.text, /^masterpiece, a red lexus at night, neon.*, sharp$/);
+  comfy.state.fail = true;
+  const r = await sse(ctx, `/v1/chats/${c}/messages`, { token: owner.token, method: 'POST', body: { text: 'DRAWME bad', stream: true } });
+  assert.ok(types(r.events).includes('tool.failed'));
+  const failed = r.events.find((e) => e.type === 'tool.failed');
+  assert.match(failed.data.preview, /ckpt_name/);
+  comfy.state.fail = false;
 });

@@ -141,6 +141,31 @@ export async function startFakeDrawThings() {
   return { state, url: `http://127.0.0.1:${server.address().port}`, close: () => { server.closeAllConnections?.(); return new Promise((r) => server.close(r)); } };
 }
 
+/** A fake ComfyUI: queues a prompt, reports it done on the second history poll, serves a tiny PNG. */
+export async function startFakeComfy() {
+  const state = { posted: [], polls: 0, fail: false };
+  const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==', 'base64');
+  const server = http.createServer(async (req, res) => {
+    const url = new URL(req.url, 'http://x');
+    if (req.method === 'GET' && url.pathname === '/system_stats') { res.writeHead(200, { 'Content-Type': 'application/json' }); return res.end('{"system":{}}'); }
+    if (req.method === 'POST' && url.pathname === '/prompt') {
+      const body = await readJsonBody(req);
+      state.posted.push(body.prompt);
+      if (state.fail) { res.writeHead(400, { 'Content-Type': 'application/json' }); return res.end(JSON.stringify({ error: { message: 'Prompt outputs failed validation' }, node_errors: { 4: { errors: [{ message: 'Value not in list: ckpt_name' }] } } })); }
+      res.writeHead(200, { 'Content-Type': 'application/json' }); return res.end('{"prompt_id":"p1","number":1,"node_errors":{}}');
+    }
+    if (req.method === 'GET' && url.pathname === '/history/p1') {
+      state.polls++;
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      return res.end(state.polls < 2 ? '{}' : JSON.stringify({ p1: { status: { status_str: 'success', completed: true }, outputs: { 9: { images: [{ filename: 'out_00001_.png', subfolder: '', type: 'output' }] } } } }));
+    }
+    if (req.method === 'GET' && url.pathname === '/view') { res.writeHead(200, { 'Content-Type': 'image/png' }); return res.end(png); }
+    res.writeHead(404); res.end('{}');
+  });
+  await new Promise((r) => server.listen(0, '127.0.0.1', r));
+  return { state, url: `http://127.0.0.1:${server.address().port}`, close: () => { server.closeAllConnections?.(); return new Promise((r) => server.close(r)); } };
+}
+
 /** A fake Hermes API server (sessions mode event stream, approvals, /p/<profile> routing). */
 export async function startFakeHermes() {
   const seen = { paths: [], auth: [], approvals: [], bodies: [] };
