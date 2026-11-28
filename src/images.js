@@ -119,11 +119,13 @@ export class Images {
     analyzeWorkflow(wf);
     this.settings.set('image_comfy_workflow', JSON.stringify(wf));
   }
-  tool() {
+  tool({ assistant = false } = {}) {
+    const properties = { prompt: { type: 'string', description: 'A detailed description of the image: subject, setting, lighting, style' } };
+    if (assistant) properties.includes_self = { type: 'boolean', description: 'true when the picture shows YOU (your face, body, outfit, or you in a place); false for anything else. Your saved appearance is added automatically when true, so do not repeat it.' };
     return { type: 'function', function: {
       name: 'generate_image',
       description: 'Generate a picture from a text description and show it to the user in the chat.',
-      parameters: { type: 'object', properties: { prompt: { type: 'string', description: 'A detailed description of the image: subject, setting, lighting, style' } }, required: ['prompt'] },
+      parameters: { type: 'object', properties, required: assistant ? ['prompt', 'includes_self'] : ['prompt'] },
     } };
   }
   /** Checks that something answers at the address (any HTTP answer counts; Draw Things may return 404 for the root page). */

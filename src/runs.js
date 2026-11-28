@@ -13,6 +13,14 @@ export const isTerminal = (t) => TERMINAL.has(t);
 
 class RunError extends Error { constructor(code, message) { super(message); this.code = code; } }
 
+/** The system prompt of an assistant (a character): who it is, plus how to stay in character. */
+function assistantPrompt(a) {
+  let s = `You are ${a.name}.`;
+  if (a.persona.trim()) s += `\n\n${a.persona.trim()}`;
+  if (a.appearance.trim()) s += `\n\nHow you look (use this when describing yourself):\n${a.appearance.trim()}`;
+  s += `\n\nStay in character as ${a.name}. This conversation is private between you and the user.`;
+  return s;
+}
 const DEFAULT_SYSTEM = "You are Hecate, a helpful, honest assistant that runs on the user's own hardware. Be clear and direct.";
 
 export const DISCLAIMER = "Keep in mind, I'm a local assistant powered by AI and may make mistakes. Always verify important details.";
@@ -256,7 +264,8 @@ export class RunManager {
   async #buildMessages(entry, userMsg, preparedParts) {
     const { chat, user } = entry;
     const agent = chat.agent_id ? this.db.get('SELECT * FROM agents WHERE id = ?', chat.agent_id) : null;
-    let system = chat.system_prompt || agent?.persona || this.settings.get('default_system_prompt') || DEFAULT_SYSTEM;
+    const assistant = chat.assistant_id ? this.db.get('SELECT * FROM assistants WHERE id = ?', chat.assistant_id) : null;
+    let system = chat.system_prompt || agent?.persona || (assistant && assistantPrompt(assistant)) || this.settings.get('default_system_prompt') || DEFAULT_SYSTEM;
     system += `\nCurrent date: ${new Date().toDateString()}.`;
     if (!agent) {
       const rules = String(this.db.get('SELECT rules FROM users WHERE id = ?', user.id)?.rules ?? '').trim();
@@ -267,8 +276,8 @@ export class RunManager {
     if (chat.use_memory) {
       // The profile: the account's name (from Apple sign-in) plus whatever has been learned about the person.
       if (user.display_name) system += `\n\nThe user's name is ${user.display_name}.`;
-      const mem = await this.memory.search(user.id, userMsg.text, 8);
-      if (mem.length) system += `\n\nWhat you know about the user (long-term memory; use it naturally, never recite it as a list):\n${mem.map((m) => `- ${m}`).join('\n')}`;
+      const mem = await this.memory.search(user.id, userMsg.text, 8, assistant?.id ?? null);
+      if (mem.length) system += `\n\n${assistant ? `What you (${assistant.name}) remember` : 'What you know about the user'} (long-term memory; use it naturally, never recite it as a list):\n${mem.map((m) => `- ${m}`).join('\n')}`;
     }
     const rows = this.db.all("SELECT * FROM messages WHERE chat_id = ? AND seq < ? AND role IN ('user','assistant') AND status = 'complete' ORDER BY seq DESC LIMIT 200", chat.id, userMsg.seq);
     const ids = rows.map((r) => r.id);
@@ -350,7 +359,7 @@ export class RunManager {
           let imagesLeft = canImage ? 2 : 0;
           const tools = [];
           if (canSearch) { tools.push(this.search.tool()); messages[0].content += SEARCH_GUIDE; }
-          if (canImage) { tools.push(this.images.tool()); messages[0].content += IMAGE_GUIDE + (params.force_image ? IMAGE_FORCE : ''); }
+          if (canImage) { tools.push(this.images.tool({ assistant: Boolean(entry.chat.assistant_id) })); messages[0].content += IMAGE_GUIDE + (entry.chat.assistant_id ? '\nWhen the user asks to see you ("send me a photo of you", "show me what you are wearing"), set includes_self to true and describe only the pose, outfit, setting and mood: your saved appearance is added for you.' : '') + (params.force_image ? IMAGE_FORCE : ''); }
           if (tools.length) body.tools = tools;
           for (let round = 0; round < 12; round++) {
             let roundText = ''; let calls = null;
@@ -369,7 +378,9 @@ export class RunManager {
               let content;
               let args = {}; try { args = JSON.parse(t.arguments || '{}') ?? {}; } catch { /* bad arguments */ }
               if (t.name === 'generate_image') {
-                const prompt = String(args.prompt ?? '').trim();
+                let prompt = String(args.prompt ?? '').trim();
+                const asst = entry.chat.assistant_id && args.includes_self ? this.db.get('SELECT name, appearance FROM assistants WHERE id = ?', entry.chat.assistant_id) : null;
+                if (asst?.appearance.trim()) prompt = `${asst.appearance.trim().replace(/\s+/g, ' ')}. ${prompt}`;
                 if (imagesLeft <= 0 || !this.images.available) content = 'The image limit for this reply has been reached. Answer with what you have.';
                 else {
                   imagesLeft--;
@@ -492,7 +503,8 @@ export class RunManager {
     const lastUser = this.db.get("SELECT text FROM messages WHERE chat_id = ? AND role = 'user' ORDER BY seq DESC LIMIT 1", chat.id)?.text ?? '';
     const asked = /\b(remember|forget|don'?t forget|keep in mind|from now on|call me|my name is|note that)\b/i.test(lastUser);
     if (chat.use_memory && (asked || (turns - 1) % memEvery === 0)) {
-      const memory = await this.memory.extractAfterTurn({ userId: user.id, chatId: chat.id, cand: entry.used, transcript: this.#recentExchange(chat.id, asked ? 1 : Math.min(turns, memEvery)) });
+      const asst = chat.assistant_id ? this.db.get('SELECT id, name FROM assistants WHERE id = ?', chat.assistant_id) : null;
+      const memory = await this.memory.extractAfterTurn({ userId: user.id, chatId: chat.id, cand: entry.used, assistantId: asst?.id ?? null, assistantName: asst?.name ?? null, transcript: this.#recentExchange(chat.id, asked ? 1 : Math.min(turns, memEvery)) });
       if (memory) out.memory = memory;
     }
     const titleEvery = every('title_regen_every', 25);

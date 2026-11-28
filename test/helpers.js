@@ -66,9 +66,10 @@ export async function startFakeLLM(opts = {}) {
         res.write('data: [DONE]\n\n');
         return res.end();
       }
-      if (b.tools && last.role === 'user' && flat(last.content).includes('DRAWME')) {
+      if (b.tools && last.role === 'user' && /DRAWME|DRAWSELF/.test(flat(last.content))) {
         res.writeHead(200, { 'Content-Type': 'text/event-stream' });
-        res.write(`data: ${JSON.stringify({ choices: [{ index: 0, delta: { tool_calls: [{ index: 0, id: 'call_img', type: 'function', function: { name: 'generate_image', arguments: '{"prompt":"a red lexus at night, neon"}' } }] } }] })}\n\n`);
+        const args = flat(last.content).includes('DRAWSELF') ? '{"prompt":"wearing a black suit","includes_self":true}' : '{"prompt":"a red lexus at night, neon"}';
+        res.write(`data: ${JSON.stringify({ choices: [{ index: 0, delta: { tool_calls: [{ index: 0, id: 'call_img', type: 'function', function: { name: 'generate_image', arguments: args } }] } }] })}\n\n`);
         res.write(`data: ${JSON.stringify({ choices: [{ index: 0, delta: {}, finish_reason: 'tool_calls' }] })}\n\n`);
         res.write('data: [DONE]\n\n');
         return res.end();
@@ -76,7 +77,8 @@ export async function startFakeLLM(opts = {}) {
       const text = flat(last.content);
       const system = flat(b.messages[0]?.content);
       let reply; let slow = false;
-      if (system.includes('long-term memory about the user')) reply = '["Owen likes testing gateways"]';
+      if (system.includes('private long-term memory')) reply = '["Owen has a dog named Rex"]';
+      else if (system.includes('long-term memory about the user')) reply = '["Owen likes testing gateways"]';
       else if (system.includes('Write a title')) reply = '"Gateway Test Chat."';
       else if (text.includes('SLOW')) { reply = Array.from({ length: 200 }, (_, i) => `w${i}`).join(' '); slow = true; }
       else if (text.includes('THINKTAG')) reply = '<th|ink>hidden thoughts</think>Visible answer';

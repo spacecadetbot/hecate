@@ -31,6 +31,7 @@ tags:
   - name: Attachments
   - name: Models
   - name: Agents
+  - name: Assistants
   - name: Memory
   - name: Admin
   - name: OpenAI
@@ -88,11 +89,12 @@ paths:
         - { name: offset, in: query, schema: { type: integer, default: 0 } }
         - { name: q, in: query, description: Title filter, schema: { type: string } }
         - { name: agent_id, in: query, schema: { type: string } }
+        - { name: assistant_id, in: query, description: Chats with this assistant. Without it, assistant chats are left out., schema: { type: string } }
       responses: { '200': { description: Page, content: { application/json: { schema: { type: object, properties: { chats: { type: array, items: { $ref: '#/components/schemas/Chat' } }, has_more: { type: boolean } } } } } } }
     post:
       tags: [Chats]
       summary: Create a chat (optionally bound to an agent)
-      requestBody: { content: { application/json: { schema: { type: object, properties: { title: { type: string }, agent_id: { type: string }, model_prefs: { $ref: '#/components/schemas/ModelPrefs' }, use_memory: { type: boolean, default: true }, system_prompt: { type: string } } } } } }
+      requestBody: { content: { application/json: { schema: { type: object, properties: { title: { type: string }, agent_id: { type: string }, assistant_id: { type: string }, model_prefs: { $ref: '#/components/schemas/ModelPrefs' }, use_memory: { type: boolean, default: true }, system_prompt: { type: string } } } } } }
       responses: { '201': { description: Chat, content: { application/json: { schema: { $ref: '#/components/schemas/Chat' } } } } }
   /v1/chats/{id}:
     parameters: [{ $ref: '#/components/parameters/Id' }]
@@ -217,6 +219,35 @@ paths:
   /v1/agents/{id}/status:
     parameters: [{ $ref: '#/components/parameters/Id' }]
     get: { tags: [Agents], summary: "Is this agent's Hermes profile reachable?", responses: { '200': { description: Status } } }
+  /v1/assistants:
+    get: { tags: [Assistants], summary: Your assistants (characters with their own persona and private memory), responses: { '200': { description: Assistants, content: { application/json: { schema: { type: object, properties: { assistants: { type: array, items: { $ref: '#/components/schemas/Assistant' } } } } } } } } }
+    post:
+      tags: [Assistants]
+      summary: Create an assistant
+      requestBody: { required: true, content: { application/json: { schema: { $ref: '#/components/schemas/AssistantInput' } } } }
+      responses: { '201': { description: Assistant, content: { application/json: { schema: { $ref: '#/components/schemas/Assistant' } } } } }
+  /v1/assistants/{id}:
+    parameters: [{ $ref: '#/components/parameters/Id' }]
+    get: { tags: [Assistants], summary: Get an assistant, responses: { '200': { description: Assistant, content: { application/json: { schema: { $ref: '#/components/schemas/Assistant' } } } } } }
+    patch:
+      tags: [Assistants]
+      summary: Edit an assistant
+      requestBody: { content: { application/json: { schema: { $ref: '#/components/schemas/AssistantInput' } } } }
+      responses: { '200': { description: Assistant, content: { application/json: { schema: { $ref: '#/components/schemas/Assistant' } } } } }
+    delete: { tags: [Assistants], summary: Delete an assistant together with its chats and private memory, responses: { '204': { description: Deleted } } }
+  /v1/assistants/{id}/memories:
+    parameters: [{ $ref: '#/components/parameters/Id' }]
+    get: { tags: [Assistants], summary: What this assistant remembers (separate from your own memory), responses: { '200': { description: Memories, content: { application/json: { schema: { type: object, properties: { memories: { type: array, items: { $ref: '#/components/schemas/Memory' } } } } } } } } }
+    post:
+      tags: [Assistants]
+      summary: Add a memory for this assistant
+      requestBody: { required: true, content: { application/json: { schema: { type: object, required: [text], properties: { text: { type: string } } } } } }
+      responses: { '201': { description: Memory, content: { application/json: { schema: { $ref: '#/components/schemas/Memory' } } } } }
+    delete:
+      tags: [Assistants]
+      summary: Forget everything this assistant remembers
+      parameters: [{ name: confirm, in: query, required: true, schema: { type: string, enum: ['true'] } }]
+      responses: { '200': { description: Count, content: { application/json: { schema: { type: object, properties: { deleted: { type: integer } } } } } } }
   /v1/memories:
     get:
       tags: [Memory]
@@ -350,7 +381,7 @@ components:
         agents: { type: object, properties: { hermes_attached: { type: boolean } } }
     Chat:
       type: object
-      properties: { id: { type: string }, title: { type: string }, pinned: { type: boolean }, agent_id: { type: string, nullable: true }, model_prefs: { $ref: '#/components/schemas/ModelPrefs' }, use_memory: { type: boolean }, system_prompt: { type: string, nullable: true }, created_at: { type: string }, updated_at: { type: string }, active_run_id: { type: string, nullable: true } }
+      properties: { id: { type: string }, title: { type: string }, pinned: { type: boolean }, agent_id: { type: string, nullable: true }, assistant_id: { type: string, nullable: true }, model_prefs: { $ref: '#/components/schemas/ModelPrefs' }, use_memory: { type: boolean }, system_prompt: { type: string, nullable: true }, created_at: { type: string }, updated_at: { type: string }, active_run_id: { type: string, nullable: true } }
     Message:
       type: object
       properties:
@@ -397,6 +428,12 @@ components:
     ModelServer:
       type: object
       properties: { id: { type: string }, name: { type: string }, base_url: { type: string }, default_tier: { $ref: '#/components/schemas/Tier' }, enabled: { type: boolean }, status: { type: string }, latency_ms: { type: integer, nullable: true }, last_checked_at: { type: string, nullable: true }, last_ok_at: { type: string, nullable: true }, last_error: { type: string, nullable: true }, has_api_key: { type: boolean }, model_count: { type: integer } }
+    Assistant:
+      type: object
+      properties: { id: { type: string }, name: { type: string }, persona: { type: string }, appearance: { type: string, description: Added to image prompts when the picture shows the assistant }, created_at: { type: string, format: date-time }, updated_at: { type: string, format: date-time } }
+    AssistantInput:
+      type: object
+      properties: { name: { type: string }, persona: { type: string, description: Who the assistant is, like a soul.md }, appearance: { type: string } }
     Agent:
       type: object
       properties: { id: { type: string }, name: { type: string }, description: { type: string, nullable: true }, persona: { type: string, nullable: true }, tier: { type: string, nullable: true }, model_id: { type: string, nullable: true }, tools: { type: array, items: { type: string } }, hermes_profile: { type: string, description: 'Hidden from the UI; defaults to <user>--<agent>. The profile must exist in Hermes.' }, has_api_key: { type: boolean }, enabled: { type: boolean }, created_at: { type: string }, updated_at: { type: string } }

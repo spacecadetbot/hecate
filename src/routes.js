@@ -15,7 +15,7 @@ export function registerRoutes(r, app) {
   const { db, config, auth, settings, registry, media, memory, runs, hermes, limiter } = app;
 
   const chatPub = (c) => ({
-    id: c.id, title: c.title, pinned: Boolean(c.pinned), agent_id: c.agent_id, model_prefs: parseJson(c.model_prefs, {}),
+    id: c.id, title: c.title, pinned: Boolean(c.pinned), agent_id: c.agent_id, assistant_id: c.assistant_id ?? null, model_prefs: parseJson(c.model_prefs, {}),
     use_memory: Boolean(c.use_memory), system_prompt: c.system_prompt, created_at: iso(c.created_at), updated_at: iso(c.updated_at),
     active_run_id: runs.activeRunForChat(c.id),
   });
@@ -103,7 +103,8 @@ export function registerRoutes(r, app) {
     const q = c.query.q ? `%${String(c.query.q).replace(/[\\%_]/g, '\\$&')}%` : null;
     const rows = db.all(
       `SELECT * FROM chats WHERE user_id = ? AND (? IS NULL OR agent_id = ?) AND (? IS NULL OR title LIKE ? ESCAPE '\\')
-       ORDER BY pinned DESC, updated_at DESC LIMIT ? OFFSET ?`, c.user.id, c.query.agent_id ?? null, c.query.agent_id ?? null, q, q, limit + 1, offset);
+       AND ((? IS NULL AND assistant_id IS NULL) OR assistant_id = ?)
+       ORDER BY pinned DESC, updated_at DESC LIMIT ? OFFSET ?`, c.user.id, c.query.agent_id ?? null, c.query.agent_id ?? null, q, q, c.query.assistant_id ?? null, c.query.assistant_id ?? null, limit + 1, offset);
     return { chats: rows.slice(0, limit).map(chatPub), has_more: rows.length > limit };
   });
   r.post('/v1/chats', (c) => {
@@ -112,9 +113,13 @@ export function registerRoutes(r, app) {
       const a = db.get('SELECT * FROM agents WHERE id = ? AND user_id = ?', b.agent_id, c.user.id);
       if (!a) throw err(404, 'not_found', 'Agent not found');
     }
+    if (b.assistant_id) {
+      if (b.agent_id) throw err(400, 'invalid_request', 'A chat is either with an agent or with an assistant');
+      if (!db.get('SELECT id FROM assistants WHERE id = ? AND user_id = ?', b.assistant_id, c.user.id)) throw err(404, 'not_found', 'Assistant not found');
+    }
     const id = newId('cht');
-    db.run('INSERT INTO chats(id, user_id, title, agent_id, model_prefs, use_memory, system_prompt, hermes_session_id, created_at, updated_at) VALUES(?,?,?,?,?,?,?,?,?,?)',
-      id, c.user.id, b.title ? str(b.title, 'title') : 'New chat', b.agent_id ?? null, JSON.stringify(b.model_prefs ?? {}),
+    db.run('INSERT INTO chats(id, user_id, title, agent_id, assistant_id, model_prefs, use_memory, system_prompt, hermes_session_id, created_at, updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?)',
+      id, c.user.id, b.title ? str(b.title, 'title') : 'New chat', b.agent_id ?? null, b.assistant_id ?? null, JSON.stringify(b.model_prefs ?? {}),
       b.use_memory === false ? 0 : 1, b.system_prompt ? str(b.system_prompt, 'system_prompt', 20000) : null, b.agent_id ? `hecate-${id}` : null, now(), now());
     return created(chatPub(db.get('SELECT * FROM chats WHERE id = ?', id)));
   });
@@ -128,8 +133,7 @@ export function registerRoutes(r, app) {
       'use_memory' in b ? Boolean(b.use_memory) : chat.use_memory, 'system_prompt' in b ? (b.system_prompt ? str(b.system_prompt, 'system_prompt', 20000) : null) : chat.system_prompt, chat.id);
     return chatPub(db.get('SELECT * FROM chats WHERE id = ?', chat.id));
   });
-  r.delete('/v1/chats/:id', (c) => {
-    const chat = getChat(c.params.id, c.user);
+  const deleteChat = (chat) => {
     runs.cancelChat(chat.id);
     for (const a of db.all('SELECT a.* FROM attachments a JOIN messages m ON m.id = a.message_id WHERE m.chat_id = ?', chat.id)) media.removeFiles(a);
     db.tx(() => {
@@ -138,7 +142,8 @@ export function registerRoutes(r, app) {
       db.run('DELETE FROM runs WHERE chat_id = ?', chat.id);
       db.run('DELETE FROM chats WHERE id = ?', chat.id);
     });
-  });
+  };
+  r.delete('/v1/chats/:id', (c) => { deleteChat(getChat(c.params.id, c.user)); });
   r.get('/v1/chats/:id/messages', (c) => {
     const chat = getChat(c.params.id, c.user);
     const limit = int(c.query.limit, 50, 1, 200);
@@ -310,6 +315,53 @@ export function registerRoutes(r, app) {
   });
   r.delete('/v1/agents/:id', (c) => { const a = getAgent(c.params.id, c.user); db.run('DELETE FROM agents WHERE id = ?', a.id); });
   r.get('/v1/agents/:id/status', async (c) => hermes.status(getAgent(c.params.id, c.user)));
+
+  // ---------- assistants (characters: a persona, an appearance, and a private memory) ----------
+  const assistantPub = (a) => ({ id: a.id, name: a.name, persona: a.persona, appearance: a.appearance, created_at: iso(a.created_at), updated_at: iso(a.updated_at) });
+  const getAssistant = (id, user) => {
+    const a = db.get('SELECT * FROM assistants WHERE id = ?', id);
+    if (!a || a.user_id !== user.id) throw err(404, 'not_found', 'Assistant not found');
+    return a;
+  };
+  r.get('/v1/assistants', (c) => ({ assistants: db.all('SELECT * FROM assistants WHERE user_id = ? ORDER BY name COLLATE NOCASE', c.user.id).map(assistantPub) }));
+  r.post('/v1/assistants', (c) => {
+    const b = c.body;
+    const name = str(b.name ?? '', 'name', 80).trim();
+    if (!name) throw err(400, 'invalid_request', 'name is required');
+    const id = newId('ast');
+    db.run('INSERT INTO assistants(id, user_id, name, persona, appearance, created_at, updated_at) VALUES(?,?,?,?,?,?,?)',
+      id, c.user.id, name, str(b.persona ?? '', 'persona', 30000), str(b.appearance ?? '', 'appearance', 4000), now(), now());
+    return created(assistantPub(db.get('SELECT * FROM assistants WHERE id = ?', id)));
+  });
+  r.get('/v1/assistants/:id', (c) => assistantPub(getAssistant(c.params.id, c.user)));
+  r.patch('/v1/assistants/:id', (c) => {
+    const a = getAssistant(c.params.id, c.user); const b = c.body;
+    const name = 'name' in b ? str(b.name, 'name', 80).trim() : a.name;
+    if (!name) throw err(400, 'invalid_request', 'name is required');
+    db.run('UPDATE assistants SET name=?, persona=?, appearance=?, updated_at=? WHERE id=?', name,
+      'persona' in b ? str(b.persona ?? '', 'persona', 30000) : a.persona, 'appearance' in b ? str(b.appearance ?? '', 'appearance', 4000) : a.appearance, now(), a.id);
+    return assistantPub(db.get('SELECT * FROM assistants WHERE id = ?', a.id));
+  });
+  r.delete('/v1/assistants/:id', (c) => {
+    const a = getAssistant(c.params.id, c.user);
+    for (const chat of db.all('SELECT * FROM chats WHERE assistant_id = ?', a.id)) deleteChat(chat);
+    db.tx(() => {
+      db.run('DELETE FROM memories WHERE assistant_id = ?', a.id);
+      db.run('DELETE FROM assistants WHERE id = ?', a.id);
+    });
+  });
+  r.get('/v1/assistants/:id/memories', (c) => { const a = getAssistant(c.params.id, c.user); return { memories: memory.list(c.user.id, { q: c.query.q, assistantId: a.id, limit: int(c.query.limit, 100, 1, 500), offset: int(c.query.offset, 0, 0, 1e9) }) }; });
+  r.post('/v1/assistants/:id/memories', async (c) => {
+    const a = getAssistant(c.params.id, c.user);
+    const m = await memory.add(c.user.id, { text: str(c.body.text ?? '', 'text', 2000), source: 'manual', assistantId: a.id });
+    if (!m) throw err(400, 'invalid_request', 'text is required');
+    return created(m);
+  });
+  r.delete('/v1/assistants/:id/memories', (c) => {
+    const a = getAssistant(c.params.id, c.user);
+    if (c.query.confirm !== 'true') throw err(400, 'confirmation_required', 'Pass ?confirm=true to delete all of this assistant\'s memories');
+    return { deleted: memory.clear(c.user.id, a.id) };
+  });
 
   // ---------- memory ----------
   r.get('/v1/memories', (c) => ({ memories: memory.list(c.user.id, { q: c.query.q, limit: int(c.query.limit, 100, 1, 500), offset: int(c.query.offset, 0, 0, 1e9) }) }));

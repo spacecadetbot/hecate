@@ -24,26 +24,26 @@ export class Memory {
     catch (e) { log.warn('embedding failed, falling back to keyword memory:', e.message); return null; }
   }
 
-  list(userId, { q, limit = 100, offset = 0 } = {}) {
+  list(userId, { q, limit = 100, offset = 0, assistantId = null } = {}) {
     const rows = q
-      ? this.db.all('SELECT * FROM memories WHERE user_id = ? AND text LIKE ? ORDER BY updated_at DESC LIMIT ? OFFSET ?', userId, `%${q}%`, limit, offset)
-      : this.db.all('SELECT * FROM memories WHERE user_id = ? ORDER BY updated_at DESC LIMIT ? OFFSET ?', userId, limit, offset);
+      ? this.db.all('SELECT * FROM memories WHERE user_id = ? AND assistant_id IS ? AND text LIKE ? ORDER BY updated_at DESC LIMIT ? OFFSET ?', userId, assistantId, `%${q}%`, limit, offset)
+      : this.db.all('SELECT * FROM memories WHERE user_id = ? AND assistant_id IS ? ORDER BY updated_at DESC LIMIT ? OFFSET ?', userId, assistantId, limit, offset);
     return rows.map((m) => this.pub(m));
   }
-  async add(userId, { text, source = 'manual', chatId = null }) {
+  async add(userId, { text, source = 'manual', chatId = null, assistantId = null }) {
     text = String(text ?? '').trim();
     if (!text) return null;
-    const dup = this.db.get('SELECT * FROM memories WHERE user_id = ? AND lower(text) = lower(?)', userId, text);
+    const dup = this.db.get('SELECT * FROM memories WHERE user_id = ? AND assistant_id IS ? AND lower(text) = lower(?)', userId, assistantId, text);
     if (dup) { this.db.run('UPDATE memories SET updated_at = ? WHERE id = ?', now(), dup.id); return this.pub(dup); }
     const e = await this.#embed([text]);
     if (e) {
-      const near = this.db.all('SELECT * FROM memories WHERE user_id = ? AND embedding IS NOT NULL AND embedding_model = ?', userId, e.model)
+      const near = this.db.all('SELECT * FROM memories WHERE user_id = ? AND assistant_id IS ? AND embedding IS NOT NULL AND embedding_model = ?', userId, assistantId, e.model)
         .find((m) => cosine(fromBlob(m.embedding), e.vecs[0]) > 0.93);
       if (near) { this.db.run('UPDATE memories SET updated_at = ? WHERE id = ?', now(), near.id); return this.pub(near); }
     }
     const id = newId('mem');
-    this.db.run('INSERT INTO memories(id, user_id, text, source, chat_id, embedding, embedding_model, created_at, updated_at) VALUES(?,?,?,?,?,?,?,?,?)',
-      id, userId, text, source, chatId, e ? toBlob(e.vecs[0]) : null, e?.model ?? null, now(), now());
+    this.db.run('INSERT INTO memories(id, user_id, text, source, chat_id, embedding, embedding_model, created_at, updated_at, assistant_id) VALUES(?,?,?,?,?,?,?,?,?,?)',
+      id, userId, text, source, chatId, e ? toBlob(e.vecs[0]) : null, e?.model ?? null, now(), now(), assistantId);
     return this.pub(this.db.get('SELECT * FROM memories WHERE id = ?', id));
   }
   async update(userId, id, text) {
@@ -54,11 +54,11 @@ export class Memory {
     return this.pub(this.db.get('SELECT * FROM memories WHERE id = ?', id));
   }
   remove(userId, id) { return this.db.run('DELETE FROM memories WHERE id = ? AND user_id = ?', id, userId).changes > 0; }
-  clear(userId) { return this.db.run('DELETE FROM memories WHERE user_id = ?', userId).changes; }
+  clear(userId, assistantId = null) { return this.db.run('DELETE FROM memories WHERE user_id = ? AND assistant_id IS ?', userId, assistantId).changes; }
 
   /** Relevant memories for a prompt. Small stores are injected whole; larger ones are ranked. */
-  async search(userId, query, k = 8) {
-    const all = this.db.all('SELECT * FROM memories WHERE user_id = ? ORDER BY updated_at DESC', userId);
+  async search(userId, query, k = 8, assistantId = null) {
+    const all = this.db.all('SELECT * FROM memories WHERE user_id = ? AND assistant_id IS ? ORDER BY updated_at DESC', userId, assistantId);
     const cap = this.settings.get('memory_embeddings') ? 12 : 30;
     if (all.length <= cap) return all.map((m) => m.text);
     const e = await this.#embed([query]);
@@ -81,10 +81,10 @@ export class Memory {
    * `transcript` is the last few exchanges as plain text; `cand` is the registry candidate that produced the reply.
    * Returns {added, updated, removed} (arrays of short texts) when something changed, else null.
    */
-  async extractAfterTurn({ userId, chatId, cand, transcript }) {
+  async extractAfterTurn({ userId, chatId, cand, transcript, assistantId = null, assistantName = null }) {
     if (!this.settings.get('memory_extraction') || !transcript?.trim() || !cand) return null;
     try {
-      const existing = this.db.all('SELECT id, text FROM memories WHERE user_id = ? ORDER BY updated_at DESC LIMIT 60', userId);
+      const existing = this.db.all('SELECT id, text FROM memories WHERE user_id = ? AND assistant_id IS ? ORDER BY updated_at DESC LIMIT 60', userId, assistantId);
       const known = existing.length ? existing.map((m, i) => `${i + 1}. ${m.text}`).join('\n') : '(nothing yet)';
       const out = await chatOnce({
         baseUrl: cand.server.base_url, headers: cand.server.headers,
@@ -93,7 +93,7 @@ export class Memory {
           model: cand.model.upstream_id, temperature: 0.2,
           messages: [
             { role: 'system', content: [
-              'You maintain long-term memory about the user for a personal assistant.',
+              assistantName ? `You maintain ${assistantName}'s private long-term memory: what ${assistantName} should remember from chatting with the user (facts about the user, shared history, plans, and anything the user tells ${assistantName} about themself or ${assistantName}).` : 'You maintain long-term memory about the user for a personal assistant.',
               'Compare the conversation with what is already remembered and reply with ONLY a JSON object: {"add": [...], "update": [{"n": 3, "text": "..."}], "forget": [5]}.',
               '- add: up to 3 short, self-contained facts about the USER (preferences, ongoing projects, people, their setup, plans, how they like answers) that will still matter weeks from now.',
               '- update: use when a remembered fact changed or is now more accurate; "n" is its number in the list.',
@@ -116,9 +116,10 @@ export class Memory {
       const result = { added: [], updated: [], removed: [] };
       const strs = (v) => (Array.isArray(v) ? v.filter((x) => typeof x === 'string' && x.trim()) : []);
       for (const f of strs(plan.add).slice(0, 3)) {
-        const before = this.db.get('SELECT COUNT(*) AS c FROM memories WHERE user_id = ?', userId).c;
-        const m = await this.add(userId, { text: f.slice(0, 500), source: 'auto', chatId });
-        if (m && this.db.get('SELECT COUNT(*) AS c FROM memories WHERE user_id = ?', userId).c > before) result.added.push(m.text);
+        const cnt = () => this.db.get('SELECT COUNT(*) AS c FROM memories WHERE user_id = ? AND assistant_id IS ?', userId, assistantId).c;
+        const before = cnt();
+        const m = await this.add(userId, { text: f.slice(0, 500), source: 'auto', chatId, assistantId });
+        if (m && cnt() > before) result.added.push(m.text);
       }
       for (const u of (Array.isArray(plan.update) ? plan.update : []).slice(0, 3)) {
         const row = existing[Number(u?.n) - 1];

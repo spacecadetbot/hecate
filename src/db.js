@@ -100,6 +100,23 @@ const MIGRATION_V5 = `
 ALTER TABLE users ADD COLUMN rules TEXT NOT NULL DEFAULT '';
 `;
 
+const MIGRATION_V6 = `
+CREATE TABLE assistants (
+  id TEXT PRIMARY KEY,
+  user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  name TEXT NOT NULL,
+  persona TEXT NOT NULL DEFAULT '',
+  appearance TEXT NOT NULL DEFAULT '',
+  created_at INTEGER NOT NULL,
+  updated_at INTEGER NOT NULL
+);
+CREATE INDEX idx_assistants_user ON assistants(user_id);
+ALTER TABLE chats ADD COLUMN assistant_id TEXT;
+ALTER TABLE memories ADD COLUMN assistant_id TEXT;
+CREATE INDEX idx_chats_assistant ON chats(assistant_id);
+CREATE INDEX idx_memories_assistant ON memories(assistant_id);
+`;
+
 export function openDb(file) {
   const db = new DatabaseSync(file);
   db.exec('PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL; PRAGMA foreign_keys=ON; PRAGMA busy_timeout=5000;');
@@ -109,6 +126,7 @@ export function openDb(file) {
   if (v < 3) { db.exec('BEGIN'); db.exec(MIGRATION_V3); db.exec('PRAGMA user_version = 3'); db.exec('COMMIT'); }
   if (v < 4) { db.exec('BEGIN'); db.exec(MIGRATION_V4); db.exec('PRAGMA user_version = 4'); db.exec('COMMIT'); }
   if (v < 5) { db.exec('BEGIN'); db.exec(MIGRATION_V5); db.exec('PRAGMA user_version = 5'); db.exec('COMMIT'); }
+  if (v < 6) { db.exec('BEGIN'); db.exec(MIGRATION_V6); db.exec('PRAGMA user_version = 6'); db.exec('COMMIT'); }
 
   const cache = new Map();
   const st = (sql) => { let s = cache.get(sql); if (!s) { s = db.prepare(sql); cache.set(sql, s); } return s; };
