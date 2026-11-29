@@ -1,5 +1,5 @@
 import { SEARCH_GUIDE } from './search.js';
-import { IMAGE_GUIDE, IMAGE_FORCE, wantsImage } from './images.js';
+import { IMAGE_GUIDE, IMAGE_FORCE, wantsImage, stripToolJunk } from './images.js';
 import { err, newId, now, iso, parseJson, log, truncate } from './util.js';
 import { streamChat, chatOnce, UpstreamError, CancelledError } from './llm.js';
 
@@ -290,6 +290,8 @@ export class RunManager {
     const items = []; let used = 0; const drawnEarlier = [];
     for (const r of rows) {
       let content = r.text;
+      // Earlier replies that leaked tool-call text would teach the model to do it again.
+      if (r.role === 'assistant' && /action_input|"prompt"\s*:|generate_image|\[You drew/i.test(content)) content = stripToolJunk(content);
       // Keep what an earlier answer was based on, so the model does not doubt it (or its own memory) later in the chat.
       if (r.role === 'assistant') {
         const ctx = parseJson(r.usage, null)?.search_context;
@@ -323,10 +325,9 @@ export class RunManager {
       if (typeof current.content === 'string') current.content = `${last.content}\n\n${current.content}`;
       else current.content.unshift({ type: 'text', text: last.content });
     }
-    if (drawnEarlier.length) {
-      // `rows` runs newest first, so the first few are the most recent pictures.
-      system += `\n\nPictures already drawn earlier in this chat and shown to the user (newest first). Keep the look consistent when drawing again, but do not repeat or quote these in a reply; to make a new picture, call generate_image:\n${drawnEarlier.slice(0, 4).map((p) => `- ${p}`).join('\n')}`;
-    }
+    // `rows` runs newest first, so the first few are the most recent pictures. Kept off the system prompt here:
+    // it is only shown to the model when it is writing a picture prompt.
+    entry.drawnNote = drawnEarlier.length ? `Pictures already drawn earlier in this chat and shown to the user (newest first). Keep the look consistent when drawing again, but never repeat or quote these in a reply:\n${drawnEarlier.slice(0, 4).map((p) => `- ${p}`).join('\n')}` : '';
     return [{ role: 'system', content: system }, ...merged, current];
   }
   /** Draws one picture for this reply. Adds the assistant's saved appearance when the picture shows the assistant. */
@@ -357,6 +358,7 @@ export class RunManager {
       'Use the whole conversation to work out what "that", "it", "you" or "there" refer to (clothes, place, activity, mood) and include those specifics.',
       'Write one detailed, concrete English description: subject, what they wear and do, setting, lighting, camera or art style. Unless a dark or moody scene was asked for, make it bright and well lit.',
       assistant ? 'If the picture shows YOU (your face, body, outfit, or you somewhere), set includes_self to true and describe only the pose, outfit, setting and mood: your saved appearance is added automatically.' : '',
+      entry.drawnNote ?? '',
       `Reply with ONLY a JSON object: {"prompt": "...", "includes_self": ${assistant ? 'true or false' : 'false'}}`,
     ].filter(Boolean).join('\n');
     const last = messages[messages.length - 1];
@@ -424,11 +426,19 @@ export class RunManager {
             ? await this.#drawDirect(entry, c, messages) : null;
           if (direct) {
             messages[0].content += direct.ok
-              ? `\n\nYou just drew a picture for the user and it is already shown in the chat. Reply in your normal voice with one or two short sentences (for example a remark about the picture). Do not mention files, links or prompts, and do not describe how it was made.`
-              : `\n\nYou tried to draw a picture for the user but it failed: ${direct.error}. Tell the user plainly that the picture could not be made and why. Do not pretend a picture was sent.`;
+              ? `\n\nYou just sent the user a picture and it is already shown in the chat. Reply in your normal voice with one or two short, plain sentences (for example a remark about the picture). Plain text only: no JSON, no code, no file names, no prompts, and do not describe how it was made.`
+              : `\n\nYou tried to draw a picture for the user but it failed: ${direct.error}. Say so plainly in one or two sentences of plain text, and do not pretend a picture was sent.`;
+            // The reply is short, so it is collected and cleaned of any tool-call leftovers before it is shown.
+            let said = await chatOnce({ baseUrl: c.server.base_url, headers: c.server.headers, signal: entry.abort.signal,
+              firstTokenTimeoutMs: this.config.firstTokenTimeoutMs, idleTimeoutMs: this.config.idleTimeoutMs,
+              body: { model: c.model.upstream_id, messages, max_tokens: 300 } });
+            said = stripToolJunk(said);
+            if (!said) said = direct.ok ? 'Here you go.' : `Sorry, the picture could not be made: ${direct.error}`;
+            this.#queue(entry, 'assistant', said);
+            return;
           }
           if (canSearch && !direct) { tools.push(this.search.tool()); messages[0].content += SEARCH_GUIDE; }
-          if (canImage && !direct) { tools.push(this.images.tool({ assistant: Boolean(entry.chat.assistant_id) })); messages[0].content += IMAGE_GUIDE + (entry.chat.assistant_id ? '\nWhen the user asks to see you ("send me a photo of you", "show me what you are wearing"), set includes_self to true and describe only the pose, outfit, setting and mood: your saved appearance is added for you.' : '') + (params.force_image ? IMAGE_FORCE : ''); }
+          if (canImage && !direct) { if (entry.drawnNote) messages[0].content += `\n\n${entry.drawnNote}`; tools.push(this.images.tool({ assistant: Boolean(entry.chat.assistant_id) })); messages[0].content += IMAGE_GUIDE + (entry.chat.assistant_id ? '\nWhen the user asks to see you ("send me a photo of you", "show me what you are wearing"), set includes_self to true and describe only the pose, outfit, setting and mood: your saved appearance is added for you.' : '') + (params.force_image ? IMAGE_FORCE : ''); }
           if (tools.length) body.tools = tools;
           // When the person clearly asked for a picture, require the tool call so the prompt cannot end up in the reply as text.
           if (canImage && !direct && (params.force_image || wantsImage(userMsg.text)) && !entry.noToolChoice) {

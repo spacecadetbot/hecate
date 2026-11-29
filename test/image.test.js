@@ -1,5 +1,6 @@
 import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
+import { stripToolJunk } from '../src/images.js';
 import { boot, login, sse, types, startFakeLLM, startFakeDrawThings, startFakeComfy } from './helpers.js';
 
 let ctx, llm, dt, comfy, owner;
@@ -146,4 +147,10 @@ test('earlier pictures are not written into the history as text notes', async ()
   const flat = last.messages.map((m) => (typeof m.content === 'string' ? m.content : '')).join('\n');
   assert.doesNotMatch(flat, /\[You drew/);
   assert.match(last.messages[0].content, /already drawn earlier[\s\S]*red lexus/);
+});
+
+test('tool-call leftovers are removed from replies', () => {
+  const leaked = 'Here\'s the photo of me!\n```json\n{"action": "generate_image", "action_input": {"prompt": "a woman"}}\n```\n{"prompt": "blonde woman, 5 foot"}\nimage_001.png\nHope you like it.';
+  assert.equal(stripToolJunk(leaked), "Here's the photo of me!\nHope you like it.");
+  assert.equal(stripToolJunk('Just a normal reply.'), 'Just a normal reply.');
 });

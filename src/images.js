@@ -25,6 +25,15 @@ export function wantsImage(text) {
   return /\b(let me see|can i see|could i see|i need to see|i want to see|i'd like to see|lemme see|show me)\b.*\b(you|yourself|your|wearing|what you)\b/.test(t);
 }
 
+/** Removes tool-call leftovers a model sometimes writes into a reply (JSON blocks, "action_input", file names, prompts). */
+export function stripToolJunk(text) {
+  let t = String(text ?? '');
+  t = t.replace(/```[\s\S]*?```/g, ' ');
+  for (let n = 0; n < 4; n++) t = t.replace(/\{[^{}]*\}/g, ' ');
+  t = t.split('\n').filter((l) => !/action_input|"?prompt"?\s*:|generate_image|includes_self|\b[\w-]+\.(png|jpe?g|webp|img|gif)\b|\[You drew/i.test(l)).join('\n');
+  return t.replace(/[ \t]+/g, ' ').replace(/\n{3,}/g, '\n\n').trim();
+}
+
 export const IMAGE_FORCE = `\n\nThe user chose "Generate image" for this message: call generate_image now with a good prompt based on their request.`;
 
 const sniff = (buf) => {
