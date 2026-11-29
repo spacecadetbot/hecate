@@ -99,7 +99,8 @@ export class Memory {
               `- Photos: when the user shared a photo, ALWAYS add one memory about it: what it shows (people, place, objects, setting, mood, details worth recalling), what the user said about it, and what ${assistantName} thought of it.`,
               '- update: use when a remembered fact changed or gains detail; "n" is its number in the list. Merge related details rather than adding near-duplicates.',
               '- forget: numbers of remembered facts the user asked to forget or that are now clearly wrong.',
-              `Do keep: personal details, relationships, plans, preferences, moments that mattered, running jokes, promises, shared history. Skip: greetings, filler, one-off trivia, and anything only about ${assistantName}'s own made-up life unless the user built on it.`,
+              `- ${assistantName}'s own life: when ${assistantName} said something about themself (a pet, family, job, home, history, tastes, a story from their day), save it in the first person so ${assistantName} stays consistent later, e.g. "I have a dog named Tony, a scruffy terrier I adopted two years ago." If an existing memory already covers it, do not add it again.`,
+              `Do keep: personal details, relationships, plans, preferences, moments that mattered, running jokes, promises, shared history. Skip: greetings, filler and one-off trivia.`,
               `Today is ${new Date().toDateString()}; mention dates only when they matter. If the user says "remember ..." save it with full detail; if they say "forget ...", forget it. Never store passwords, API keys, or government/financial ID numbers. Use empty arrays when nothing should change.`,
             ] : [
               'You maintain long-term memory about the user for a personal assistant.',

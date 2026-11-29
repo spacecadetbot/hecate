@@ -589,7 +589,9 @@ export class RunManager {
     // An assistant should remember a photo it was shown right away, while the details are fresh.
     const lastUserId = this.db.get("SELECT id FROM messages WHERE chat_id = ? AND role = 'user' ORDER BY seq DESC LIMIT 1", chat.id)?.id;
     const sharedPhoto = Boolean(chat.assistant_id && lastUserId && this.db.get("SELECT 1 AS x FROM attachments WHERE message_id = ? AND kind = 'image'", lastUserId));
-    if (chat.use_memory && (asked || sharedPhoto || (turns - 1) % memEvery === 0)) {
+    // An assistant that tells the user something about its own life ("I have a dog named Tony") has to stay consistent later.
+    const selfDisclosure = Boolean(chat.assistant_id) && /\b(I have|I've got|I had|I own|I adopted|I grew up|I was born|I'm from|I live|I work|I named|I'm called|my (?:dog|cat|pet|sister|brother|mom|mother|dad|father|family|husband|wife|boyfriend|girlfriend|partner|kid|kids|son|daughter|job|home|house|apartment|car|hobby|favorite|favourite|name))\b/i.test(entry.text);
+    if (chat.use_memory && (asked || sharedPhoto || selfDisclosure || (turns - 1) % memEvery === 0)) {
       const asst = chat.assistant_id ? this.db.get('SELECT id, name FROM assistants WHERE id = ?', chat.assistant_id) : null;
       const memory = await this.memory.extractAfterTurn({ userId: user.id, chatId: chat.id, cand: entry.used, assistantId: asst?.id ?? null, assistantName: asst?.name ?? null, transcript: this.#recentExchange(chat.id, sharedPhoto ? 2 : asked ? 1 : Math.min(turns, memEvery), { detailed: Boolean(asst) }), sharedPhoto });
       if (memory) out.memory = memory;

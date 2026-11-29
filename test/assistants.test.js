@@ -142,3 +142,16 @@ test('a photo shared with an assistant is remembered right away, with the photo 
   assert.ok(seen.length >= 1, 'the memory writer was told about the photo');
   assert.match(JSON.stringify(seen.at(-1).messages), /The user shared a photo: lake\.png/);
 });
+
+test('when an assistant says something about its own life, the memory writer runs on that reply', async () => {
+  const a = (await ctx.api('POST', '/v1/assistants', { token: owner.token, body: { name: 'Selfie', persona: 'Friendly.' } })).json;
+  const chat = (await ctx.api('POST', '/v1/chats', { token: owner.token, body: { assistant_id: a.id } })).json;
+  await sse(ctx, `/v1/chats/${chat.id}/messages`, { token: owner.token, method: 'POST', body: { text: 'one', stream: true } });
+  const before = llm.state.requests.filter((b) => sys(b).includes('private long-term memory')).length;
+  // the fake model echoes the user's text, so a reply containing "I have a dog" stands in for the assistant disclosing something
+  await sse(ctx, `/v1/chats/${chat.id}/messages`, { token: owner.token, method: 'POST', body: { text: 'I have a dog named Tony', stream: true } });
+  await new Promise((r) => setTimeout(r, 600));
+  const after = llm.state.requests.filter((b) => sys(b).includes('private long-term memory'));
+  assert.ok(after.length > before, 'memory writer ran');
+  assert.match(sys(after.at(-1)), /first person/);
+});
