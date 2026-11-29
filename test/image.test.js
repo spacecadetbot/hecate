@@ -51,7 +51,7 @@ test('the model can draw: the picture is saved on the reply', async () => {
   // the model remembers what it drew on the next turn
   await sse(ctx, `/v1/chats/${c}/messages`, { token: owner.token, method: 'POST', body: { text: 'thanks', stream: true } });
   const last = llm.state.requests.filter((b) => b.messages.some((m) => typeof m.content === 'string' && m.content.includes('thanks'))).at(-1);
-  assert.match(last.messages.map((m) => (typeof m.content === 'string' ? m.content : '')).join('\n'), /You drew a picture[\s\S]*red lexus/);
+  assert.match(last.messages[0].content, /already drawn earlier[\s\S]*red lexus/);
 });
 
 test('a failed drawing is explained, and image can be turned off for one message', async () => {
@@ -123,4 +123,25 @@ test('ComfyUI: placeholders win, and a rejected workflow is explained', async ()
   const failed = r.events.find((e) => e.type === 'tool.failed');
   assert.match(failed.data.preview, /ckpt_name/);
   comfy.state.fail = false;
+});
+
+test('a clear request for a picture requires the tool call; other messages do not', async () => {
+  const c = (await ctx.api('POST', '/v1/chats', { token: owner.token, body: {} })).json.id;
+  const sys = (b) => b.messages.at(-1);
+  await sse(ctx, `/v1/chats/${c}/messages`, { token: owner.token, method: 'POST', body: { text: 'send me a pic of a mountain at sunrise', stream: true } });
+  const forced = llm.state.requests.filter((b) => b.tools && JSON.stringify(sys(b)).includes('mountain')).at(-1);
+  assert.deepEqual(forced.tool_choice, { type: 'function', function: { name: 'generate_image' } });
+  await sse(ctx, `/v1/chats/${c}/messages`, { token: owner.token, method: 'POST', body: { text: 'how do I take a picture of the moon', stream: true } });
+  const plain = llm.state.requests.filter((b) => b.tools && JSON.stringify(sys(b)).includes('the moon')).at(-1);
+  assert.equal(plain.tool_choice, undefined);
+});
+
+test('earlier pictures are not written into the history as text notes', async () => {
+  const c = (await ctx.api('POST', '/v1/chats', { token: owner.token, body: {} })).json.id;
+  await sse(ctx, `/v1/chats/${c}/messages`, { token: owner.token, method: 'POST', body: { text: 'DRAWME a car', stream: true } });
+  await sse(ctx, `/v1/chats/${c}/messages`, { token: owner.token, method: 'POST', body: { text: 'nice, thanks', stream: true } });
+  const last = llm.state.requests.filter((b) => JSON.stringify(b.messages.at(-1)).includes('nice, thanks')).at(-1);
+  const flat = last.messages.map((m) => (typeof m.content === 'string' ? m.content : '')).join('\n');
+  assert.doesNotMatch(flat, /\[You drew/);
+  assert.match(last.messages[0].content, /already drawn earlier[\s\S]*red lexus/);
 });

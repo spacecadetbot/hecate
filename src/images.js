@@ -14,6 +14,17 @@ Build the prompt from the whole conversation, not just the last message. If the 
 
 The picture appears in the chat on its own after the tool runs, so afterwards reply with at most a short sentence in your normal voice. If the tool reports a failure, tell the user plainly what went wrong.`;
 
+/** True when a message clearly asks to be shown a picture ("send me a pic", "let me see you in that"). Used to make the model call the tool. */
+export function wantsImage(text) {
+  const t = String(text ?? '').toLowerCase();
+  if (!t.trim() || t.length > 600) return false;
+  if (/\bhow (do|to|can|should|would|does)\b|\bwhat is\b|\bexplain\b/.test(t)) return false;
+  const noun = /\b(pic|pics|picture|pictures|photo|photos|selfie|selfies|image|images|snap|portrait)\b/;
+  const ask = /\b(send|show|give|take|make|generate|draw|create|let me see|can i see|could i see|i need to see|i want to see|i'd like to see|lemme see)\b/;
+  if (noun.test(t) && ask.test(t)) return true;
+  return /\b(let me see|can i see|could i see|i need to see|i want to see|i'd like to see|lemme see|show me)\b.*\b(you|yourself|your|wearing|what you)\b/.test(t);
+}
+
 export const IMAGE_FORCE = `\n\nThe user chose "Generate image" for this message: call generate_image now with a good prompt based on their request.`;
 
 const sniff = (buf) => {

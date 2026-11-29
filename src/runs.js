@@ -1,5 +1,5 @@
 import { SEARCH_GUIDE } from './search.js';
-import { IMAGE_GUIDE, IMAGE_FORCE } from './images.js';
+import { IMAGE_GUIDE, IMAGE_FORCE, wantsImage } from './images.js';
 import { err, newId, now, iso, parseJson, log, truncate } from './util.js';
 import { streamChat, chatOnce, UpstreamError, CancelledError } from './llm.js';
 
@@ -287,7 +287,7 @@ export class RunManager {
     const rows = this.db.all("SELECT * FROM messages WHERE chat_id = ? AND seq < ? AND role IN ('user','assistant') AND status = 'complete' ORDER BY seq DESC LIMIT 200", chat.id, userMsg.seq);
     const ids = rows.map((r) => r.id);
     const hist = ids.length ? this.db.all(`SELECT * FROM attachments WHERE message_id IN (${ids.map(() => '?').join(',')})`, ...ids) : [];
-    const items = []; let used = 0;
+    const items = []; let used = 0; const drawnEarlier = [];
     for (const r of rows) {
       let content = r.text;
       // Keep what an earlier answer was based on, so the model does not doubt it (or its own memory) later in the chat.
@@ -297,7 +297,8 @@ export class RunManager {
       }
       if (r.role === 'assistant') {
         const drawn = parseJson(r.usage, null)?.images;
-        if (Array.isArray(drawn) && drawn.length) content += `\n\n[You drew ${drawn.length === 1 ? 'a picture' : `${drawn.length} pictures`} for the user in this reply, from ${drawn.length === 1 ? 'this prompt' : 'these prompts'}: ${drawn.map((p) => `"${truncate(p, 600)}"`).join('; ')}]`;
+        // Not written into the reply text: models copy such notes into new replies instead of calling the tool.
+        if (Array.isArray(drawn) && drawn.length) { drawnEarlier.push(...drawn.map((p) => truncate(p, 400))); if (!content.trim()) content = "Here's the picture."; }
       }
       for (const a of hist.filter((h) => h.message_id === r.id)) content += `\n\n${this.media.historyText(a)}`;
       if (!content.trim()) continue;
@@ -321,6 +322,10 @@ export class RunManager {
       const last = merged.pop();
       if (typeof current.content === 'string') current.content = `${last.content}\n\n${current.content}`;
       else current.content.unshift({ type: 'text', text: last.content });
+    }
+    if (drawnEarlier.length) {
+      // `rows` runs newest first, so the first few are the most recent pictures.
+      system += `\n\nPictures already drawn earlier in this chat and shown to the user (newest first). Keep the look consistent when drawing again, but do not repeat or quote these in a reply; to make a new picture, call generate_image:\n${drawnEarlier.slice(0, 4).map((p) => `- ${p}`).join('\n')}`;
     }
     return [{ role: 'system', content: system }, ...merged, current];
   }
@@ -366,6 +371,11 @@ export class RunManager {
           if (canSearch) { tools.push(this.search.tool()); messages[0].content += SEARCH_GUIDE; }
           if (canImage) { tools.push(this.images.tool({ assistant: Boolean(entry.chat.assistant_id) })); messages[0].content += IMAGE_GUIDE + (entry.chat.assistant_id ? '\nWhen the user asks to see you ("send me a photo of you", "show me what you are wearing"), set includes_self to true and describe only the pose, outfit, setting and mood: your saved appearance is added for you.' : '') + (params.force_image ? IMAGE_FORCE : ''); }
           if (tools.length) body.tools = tools;
+          // When the person clearly asked for a picture, require the tool call so the prompt cannot end up in the reply as text.
+          if (canImage && (params.force_image || wantsImage(userMsg.text)) && !entry.noToolChoice) {
+            body.tool_choice = { type: 'function', function: { name: 'generate_image' } };
+            entry.forcedTool = true;
+          }
           for (let round = 0; round < 12; round++) {
             let roundText = ''; let calls = null;
             for await (const p of streamChat({ baseUrl: c.server.base_url, headers: c.server.headers, body, signal: entry.abort.signal,
@@ -422,6 +432,7 @@ export class RunManager {
               messages.push({ role: 'tool', tool_call_id: id, content });
             }
             // Tools that ran out of uses are taken away; with none left the next round has to answer.
+            delete body.tool_choice; // only the first round is forced
             const left = tools.filter((t) => (t.function.name === 'web_search' ? searchesLeft > 0 && this.search.available : imagesLeft > 0));
             if (left.length) body.tools = left; else delete body.tools;
           }
@@ -431,6 +442,7 @@ export class RunManager {
           if (e.cancelled || entry.abort.signal.aborted) throw e;
           if (entry.text || entry.reasoning) throw e; // output already reached the client; cannot silently retry
           lastErr = e;
+          if (entry.forcedTool && !entry.noToolChoice && e instanceof UpstreamError && e.status >= 400 && e.status < 500) { entry.noToolChoice = true; continue; } // this server rejects a forced tool call: ask normally
           if (native && attempt === 0 && e instanceof UpstreamError && e.status >= 400 && e.status < 500) {
             forceFallback = true;
             this.#emit(entry, 'attachment.processing', { status: 'fallback', detail: 'Model rejected native media; retrying with extracted frames/transcript' });
