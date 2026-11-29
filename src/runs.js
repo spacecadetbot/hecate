@@ -329,6 +329,56 @@ export class RunManager {
     }
     return [{ role: 'system', content: system }, ...merged, current];
   }
+  /** Draws one picture for this reply. Adds the assistant's saved appearance when the picture shows the assistant. */
+  async #drawImage(entry, prompt, includesSelf) {
+    const asst = entry.chat.assistant_id && includesSelf ? this.db.get('SELECT name, appearance FROM assistants WHERE id = ?', entry.chat.assistant_id) : null;
+    if (asst?.appearance.trim()) prompt = `${asst.appearance.trim().replace(/\s+/g, ' ')}. ${prompt}`;
+    this.#emit(entry, 'tool.started', { tool_name: 'generate_image', preview: truncate(prompt, 200) });
+    try {
+      await this.images.generate(prompt, { user: entry.user, messageId: entry.run.message_id, signal: entry.abort.signal });
+      (entry.imagePrompts ??= []).push(prompt);
+      this.#emit(entry, 'tool.completed', { tool_name: 'generate_image', preview: truncate(prompt, 200) });
+      return { ok: true };
+    } catch (e) {
+      if (entry.abort.signal.aborted) throw e;
+      this.#emit(entry, 'tool.failed', { tool_name: 'generate_image', preview: e.message });
+      return { ok: false, error: e.message };
+    }
+  }
+
+  /**
+   * The person clearly asked for a picture: ask the model for just the image prompt (no tools needed), then draw it.
+   * Returns {ok} / {ok:false, error}, or null when no prompt could be written (the normal tool route then takes over).
+   */
+  async #drawDirect(entry, c, messages) {
+    const assistant = Boolean(entry.chat.assistant_id);
+    const ask = [
+      'Do not answer the message above. Instead, write the prompt for an image generator that gives the person the picture they asked for.',
+      'Use the whole conversation to work out what "that", "it", "you" or "there" refer to (clothes, place, activity, mood) and include those specifics.',
+      'Write one detailed, concrete English description: subject, what they wear and do, setting, lighting, camera or art style. Unless a dark or moody scene was asked for, make it bright and well lit.',
+      assistant ? 'If the picture shows YOU (your face, body, outfit, or you somewhere), set includes_self to true and describe only the pose, outfit, setting and mood: your saved appearance is added automatically.' : '',
+      `Reply with ONLY a JSON object: {"prompt": "...", "includes_self": ${assistant ? 'true or false' : 'false'}}`,
+    ].filter(Boolean).join('\n');
+    const last = messages[messages.length - 1];
+    const lastWithAsk = typeof last.content === 'string'
+      ? { role: 'user', content: `${last.content}\n\n[${ask}]` }
+      : { role: 'user', content: [...last.content, { type: 'text', text: `[${ask}]` }] };
+    let out;
+    try {
+      out = await chatOnce({ baseUrl: c.server.base_url, headers: c.server.headers, signal: entry.abort.signal,
+        firstTokenTimeoutMs: this.config.firstTokenTimeoutMs, idleTimeoutMs: this.config.idleTimeoutMs,
+        body: { model: c.model.upstream_id, temperature: 0.5, messages: [...messages.slice(0, -1), lastWithAsk] } });
+    } catch (e) {
+      if (entry.abort.signal.aborted) throw e;
+      return null;
+    }
+    let prompt = ''; let self = false;
+    const s = out.indexOf('{'); const e2 = out.lastIndexOf('}');
+    if (s !== -1 && e2 > s) { try { const j = JSON.parse(out.slice(s, e2 + 1)); prompt = String(j.prompt ?? '').trim(); self = Boolean(j.includes_self); } catch { /* fall through */ } }
+    if (!prompt && out && !out.includes('{') && out.length < 1500) prompt = out.replace(/^["'\s]+|["'\s]+$/g, '');
+    if (!prompt) return null;
+    return this.#drawImage(entry, prompt, self);
+  }
   #statusReporter(entry) {
     return (a, status, detail) => this.#emit(entry, 'attachment.processing', { attachment_id: a.id, filename: a.filename, kind: a.kind, status, detail });
   }
@@ -368,11 +418,20 @@ export class RunManager {
           let searchesLeft = canSearch ? Math.max(1, Number(this.settings.get('search_max_per_reply')) || 3) : 0;
           let imagesLeft = canImage ? 2 : 0;
           const tools = [];
-          if (canSearch) { tools.push(this.search.tool()); messages[0].content += SEARCH_GUIDE; }
-          if (canImage) { tools.push(this.images.tool({ assistant: Boolean(entry.chat.assistant_id) })); messages[0].content += IMAGE_GUIDE + (entry.chat.assistant_id ? '\nWhen the user asks to see you ("send me a photo of you", "show me what you are wearing"), set includes_self to true and describe only the pose, outfit, setting and mood: your saved appearance is added for you.' : '') + (params.force_image ? IMAGE_FORCE : ''); }
+          // A clear request for a picture does not depend on the model choosing to call a tool: the gateway has the
+          // model write the image prompt, draws it, and then lets the model answer in its own voice.
+          const direct = params.image !== false && this.images.available && (params.force_image || wantsImage(userMsg.text))
+            ? await this.#drawDirect(entry, c, messages) : null;
+          if (direct) {
+            messages[0].content += direct.ok
+              ? `\n\nYou just drew a picture for the user and it is already shown in the chat. Reply in your normal voice with one or two short sentences (for example a remark about the picture). Do not mention files, links or prompts, and do not describe how it was made.`
+              : `\n\nYou tried to draw a picture for the user but it failed: ${direct.error}. Tell the user plainly that the picture could not be made and why. Do not pretend a picture was sent.`;
+          }
+          if (canSearch && !direct) { tools.push(this.search.tool()); messages[0].content += SEARCH_GUIDE; }
+          if (canImage && !direct) { tools.push(this.images.tool({ assistant: Boolean(entry.chat.assistant_id) })); messages[0].content += IMAGE_GUIDE + (entry.chat.assistant_id ? '\nWhen the user asks to see you ("send me a photo of you", "show me what you are wearing"), set includes_self to true and describe only the pose, outfit, setting and mood: your saved appearance is added for you.' : '') + (params.force_image ? IMAGE_FORCE : ''); }
           if (tools.length) body.tools = tools;
           // When the person clearly asked for a picture, require the tool call so the prompt cannot end up in the reply as text.
-          if (canImage && (params.force_image || wantsImage(userMsg.text)) && !entry.noToolChoice) {
+          if (canImage && !direct && (params.force_image || wantsImage(userMsg.text)) && !entry.noToolChoice) {
             body.tool_choice = { type: 'function', function: { name: 'generate_image' } };
             entry.forcedTool = true;
           }
@@ -393,23 +452,13 @@ export class RunManager {
               let content;
               let args = {}; try { args = JSON.parse(t.arguments || '{}') ?? {}; } catch { /* bad arguments */ }
               if (t.name === 'generate_image') {
-                let prompt = String(args.prompt ?? '').trim();
-                const asst = entry.chat.assistant_id && args.includes_self ? this.db.get('SELECT name, appearance FROM assistants WHERE id = ?', entry.chat.assistant_id) : null;
-                if (asst?.appearance.trim()) prompt = `${asst.appearance.trim().replace(/\s+/g, ' ')}. ${prompt}`;
                 if (imagesLeft <= 0 || !this.images.available) content = 'The image limit for this reply has been reached. Answer with what you have.';
                 else {
                   imagesLeft--;
-                  this.#emit(entry, 'tool.started', { tool_name: 'generate_image', preview: truncate(prompt, 200) });
-                  try {
-                    await this.images.generate(prompt, { user: entry.user, messageId: run.message_id, signal: entry.abort.signal });
-                    (entry.imagePrompts ??= []).push(prompt);
-                    this.#emit(entry, 'tool.completed', { tool_name: 'generate_image', preview: truncate(prompt, 200) });
-                    content = 'The image was made and is now shown to the user in the chat. Reply with at most one short sentence; do not describe a link or repeat the prompt.';
-                  } catch (e) {
-                    if (entry.abort.signal.aborted) throw e;
-                    content = `Image generation failed: ${e.message}. Tell the user plainly that the picture could not be made and why.`;
-                    this.#emit(entry, 'tool.failed', { tool_name: 'generate_image', preview: e.message });
-                  }
+                  const made = await this.#drawImage(entry, String(args.prompt ?? '').trim(), Boolean(args.includes_self));
+                  content = made.ok
+                    ? 'The image was made and is now shown to the user in the chat. Reply with at most one short sentence; do not describe a link or repeat the prompt.'
+                    : `Image generation failed: ${made.error}. Tell the user plainly that the picture could not be made and why.`;
                 }
               } else if (t.name !== 'web_search') content = `Unknown tool "${t.name}".`;
               else if (searchesLeft <= 0 || !this.search.available) content = 'The search limit for this reply has been reached. Answer with what you already have.';

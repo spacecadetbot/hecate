@@ -125,15 +125,17 @@ test('ComfyUI: placeholders win, and a rejected workflow is explained', async ()
   comfy.state.fail = false;
 });
 
-test('a clear request for a picture requires the tool call; other messages do not', async () => {
+test('a clear request for a picture is drawn by the gateway, without relying on the model calling a tool', async () => {
   const c = (await ctx.api('POST', '/v1/chats', { token: owner.token, body: {} })).json.id;
-  const sys = (b) => b.messages.at(-1);
-  await sse(ctx, `/v1/chats/${c}/messages`, { token: owner.token, method: 'POST', body: { text: 'send me a pic of a mountain at sunrise', stream: true } });
-  const forced = llm.state.requests.filter((b) => b.tools && JSON.stringify(sys(b)).includes('mountain')).at(-1);
-  assert.deepEqual(forced.tool_choice, { type: 'function', function: { name: 'generate_image' } });
+  const r = await sse(ctx, `/v1/chats/${c}/messages`, { token: owner.token, method: 'POST', body: { text: 'send me a pic of a mountain at sunrise', stream: true } });
+  assert.ok(types(r.events).includes('tool.completed'), types(r.events).join(','));
+  let msgs = (await ctx.api('GET', `/v1/chats/${c}/messages`, { token: owner.token })).json.messages;
+  assert.equal(msgs[1].attachments.length, 1);
+  assert.ok(msgs[1].text.length > 0);
+  // a how-to question is just answered
   await sse(ctx, `/v1/chats/${c}/messages`, { token: owner.token, method: 'POST', body: { text: 'how do I take a picture of the moon', stream: true } });
-  const plain = llm.state.requests.filter((b) => b.tools && JSON.stringify(sys(b)).includes('the moon')).at(-1);
-  assert.equal(plain.tool_choice, undefined);
+  msgs = (await ctx.api('GET', `/v1/chats/${c}/messages`, { token: owner.token })).json.messages;
+  assert.equal(msgs[3].attachments.length, 0);
 });
 
 test('earlier pictures are not written into the history as text notes', async () => {

@@ -77,7 +77,8 @@ export async function startFakeLLM(opts = {}) {
       const text = flat(last.content);
       const system = flat(b.messages[0]?.content);
       let reply; let slow = false;
-      if (system.includes('private long-term memory')) reply = '["Owen has a dog named Rex"]';
+      if (text.includes('Reply with ONLY a JSON object: {"prompt"')) reply = '{"prompt": "a mountain at sunrise, bright daylight", "includes_self": false}';
+      else if (system.includes('private long-term memory')) reply = '["Owen has a dog named Rex"]';
       else if (system.includes('long-term memory about the user')) reply = '["Owen likes testing gateways"]';
       else if (system.includes('Write a title')) reply = '"Gateway Test Chat."';
       else if (text.includes('SLOW')) { reply = Array.from({ length: 200 }, (_, i) => `w${i}`).join(' '); slow = true; }
