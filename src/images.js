@@ -31,7 +31,7 @@ export function stripToolJunk(text) {
   t = t.replace(/```[\s\S]*?```/g, ' ');
   for (let n = 0; n < 4; n++) t = t.replace(/\{[^{}]*\}/g, ' ');
   t = t.split('\n').filter((l) => !/action_input|"?prompt"?\s*:|generate_image|includes_self|\b[\w-]+\.(png|jpe?g|webp|img|gif)\b|\[You drew/i.test(l)).join('\n');
-  return t.replace(/[ \t]+/g, ' ').replace(/\n{3,}/g, '\n\n').trim();
+  return t.split('\n').map((l) => l.replace(/[ \t]+/g, ' ').trim()).join('\n').replace(/\n{2,}/g, '\n').trim();
 }
 
 export const IMAGE_FORCE = `\n\nThe user chose "Generate image" for this message: call generate_image now with a good prompt based on their request.`;
