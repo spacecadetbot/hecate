@@ -81,7 +81,7 @@ export class Memory {
    * `transcript` is the last few exchanges as plain text; `cand` is the registry candidate that produced the reply.
    * Returns {added, updated, removed} (arrays of short texts) when something changed, else null.
    */
-  async extractAfterTurn({ userId, chatId, cand, transcript, assistantId = null, assistantName = null }) {
+  async extractAfterTurn({ userId, chatId, cand, transcript, assistantId = null, assistantName = null, sharedPhoto = false }) {
     if (!this.settings.get('memory_extraction') || !transcript?.trim() || !cand) return null;
     try {
       const existing = this.db.all('SELECT id, text FROM memories WHERE user_id = ? AND assistant_id IS ? ORDER BY updated_at DESC LIMIT 60', userId, assistantId);
@@ -92,16 +92,25 @@ export class Memory {
         body: {
           model: cand.model.upstream_id, temperature: 0.2,
           messages: [
-            { role: 'system', content: [
-              assistantName ? `You maintain ${assistantName}'s private long-term memory: what ${assistantName} should remember from chatting with the user (facts about the user, shared history, plans, and anything the user tells ${assistantName} about themself or ${assistantName}).` : 'You maintain long-term memory about the user for a personal assistant.',
+            { role: 'system', content: (assistantName ? [
+              `You maintain ${assistantName}'s private long-term memory: what ${assistantName} would genuinely remember about the user and their time together.`,
+              'Compare the conversation with what is already remembered and reply with ONLY a JSON object: {"add": [...], "update": [{"n": 3, "text": "..."}], "forget": [5]}.',
+              `- add: up to 4 memories. Write each as 1 to 3 plain sentences (up to about 300 characters) from ${assistantName}'s point of view, with the specifics that make it useful later: names, places, what was said or happened, why it mattered to the user, how they felt, and what ${assistantName} thought or felt about it. Not a bare fact like "likes dogs" but "Owen has a golden retriever named Max he adopted last spring; he lit up talking about their lake walks."`,
+              `- Photos: when the user shared a photo, ALWAYS add one memory about it: what it shows (people, place, objects, setting, mood, details worth recalling), what the user said about it, and what ${assistantName} thought of it.`,
+              '- update: use when a remembered fact changed or gains detail; "n" is its number in the list. Merge related details rather than adding near-duplicates.',
+              '- forget: numbers of remembered facts the user asked to forget or that are now clearly wrong.',
+              `Do keep: personal details, relationships, plans, preferences, moments that mattered, running jokes, promises, shared history. Skip: greetings, filler, one-off trivia, and anything only about ${assistantName}'s own made-up life unless the user built on it.`,
+              `Today is ${new Date().toDateString()}; mention dates only when they matter. If the user says "remember ..." save it with full detail; if they say "forget ...", forget it. Never store passwords, API keys, or government/financial ID numbers. Use empty arrays when nothing should change.`,
+            ] : [
+              'You maintain long-term memory about the user for a personal assistant.',
               'Compare the conversation with what is already remembered and reply with ONLY a JSON object: {"add": [...], "update": [{"n": 3, "text": "..."}], "forget": [5]}.',
               '- add: up to 3 short, self-contained facts about the USER (preferences, ongoing projects, people, their setup, plans, how they like answers) that will still matter weeks from now.',
               '- update: use when a remembered fact changed or is now more accurate; "n" is its number in the list.',
               '- forget: numbers of remembered facts the user asked you to forget or that are now clearly wrong.',
               'If the user says "remember ..." save it; if they say "forget ...", forget it. Skip anything transient, speculative, or about the assistant. Never store passwords, API keys, or government/financial ID numbers.',
               'Use empty arrays when nothing should change.',
-            ].join('\n') },
-            { role: 'user', content: `Already remembered:\n${known}\n\nConversation:\n${transcript.slice(0, 8000)}` },
+            ]).join('\n') },
+            { role: 'user', content: `Already remembered:\n${known}\n\nConversation:\n${transcript.slice(0, 8000)}${sharedPhoto ? '\n\n(The user shared a photo in this exchange: add a memory about it.)' : ''}` },
           ],
         },
       });
@@ -115,16 +124,16 @@ export class Memory {
       if (!plan) return null;
       const result = { added: [], updated: [], removed: [] };
       const strs = (v) => (Array.isArray(v) ? v.filter((x) => typeof x === 'string' && x.trim()) : []);
-      for (const f of strs(plan.add).slice(0, 3)) {
+      for (const f of strs(plan.add).slice(0, assistantName ? 4 : 3)) {
         const cnt = () => this.db.get('SELECT COUNT(*) AS c FROM memories WHERE user_id = ? AND assistant_id IS ?', userId, assistantId).c;
         const before = cnt();
-        const m = await this.add(userId, { text: f.slice(0, 500), source: 'auto', chatId, assistantId });
+        const m = await this.add(userId, { text: f.slice(0, assistantName ? 700 : 500), source: 'auto', chatId, assistantId });
         if (m && cnt() > before) result.added.push(m.text);
       }
       for (const u of (Array.isArray(plan.update) ? plan.update : []).slice(0, 3)) {
         const row = existing[Number(u?.n) - 1];
         if (row && typeof u.text === 'string' && u.text.trim() && u.text.trim() !== row.text) {
-          const m = await this.update(userId, row.id, u.text.trim().slice(0, 500));
+          const m = await this.update(userId, row.id, u.text.trim().slice(0, assistantName ? 700 : 500));
           if (m) result.updated.push(m.text);
         }
       }

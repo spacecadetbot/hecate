@@ -127,3 +127,18 @@ test('an assistant has a picture that can be set, fetched and removed', async ()
   assert.equal((await ctx.api('DELETE', `/v1/assistants/${a.id}/avatar`, { token: owner.token })).status, 204);
   assert.equal((await ctx.api('GET', `/v1/assistants/${a.id}`, { token: owner.token })).json.has_avatar, false);
 });
+
+test('a photo shared with an assistant is remembered right away, with the photo in what the memory writer sees', async () => {
+  const a = (await ctx.api('POST', '/v1/assistants', { token: owner.token, body: { name: 'Photo', persona: 'Friendly.' } })).json;
+  const chat = (await ctx.api('POST', '/v1/chats', { token: owner.token, body: { assistant_id: a.id } })).json;
+  const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==', 'base64');
+  const up = await ctx.api('POST', '/v1/attachments?filename=lake.png', { token: owner.token, raw: png, headers: { 'Content-Type': 'image/png' } });
+  assert.equal(up.status, 201);
+  // not the first turn counted by the "every few messages" rule, so only the photo can trigger it
+  await sse(ctx, `/v1/chats/${chat.id}/messages`, { token: owner.token, method: 'POST', body: { text: 'hi', stream: true } });
+  await sse(ctx, `/v1/chats/${chat.id}/messages`, { token: owner.token, method: 'POST', body: { text: 'look at this', attachment_ids: [up.json.id], stream: true } });
+  await new Promise((r) => setTimeout(r, 600));
+  const seen = llm.state.requests.filter((b) => sys(b).includes('private long-term memory') && JSON.stringify(b.messages).includes('lake.png'));
+  assert.ok(seen.length >= 1, 'the memory writer was told about the photo');
+  assert.match(JSON.stringify(seen.at(-1).messages), /The user shared a photo: lake\.png/);
+});

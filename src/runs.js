@@ -565,9 +565,16 @@ export class RunManager {
   // ---------- background work after a successful turn ----------
   // Everything here runs on the SAME model that just answered, so LM Studio never has to swap models,
   // and only every few turns (see settings: memory_extract_every, title_regen_every).
-  #recentExchange(chatId, exchanges) {
-    const rows = this.db.all("SELECT role, text FROM messages WHERE chat_id = ? AND status = 'complete' AND text != '' ORDER BY created_at DESC, rowid DESC LIMIT ?", chatId, exchanges * 2).reverse();
-    return rows.map((m) => `${m.role === 'user' ? 'User' : 'Assistant'}: ${m.text.slice(0, m.role === 'user' ? 1500 : 800)}`).join('\n\n');
+  #recentExchange(chatId, exchanges, { detailed = false } = {}) {
+    const rows = this.db.all("SELECT id, role, text FROM messages WHERE chat_id = ? AND status = 'complete' ORDER BY created_at DESC, rowid DESC LIMIT ?", chatId, exchanges * 2).reverse();
+    return rows.map((m) => {
+      // Photos and files shared in the exchange are part of what happened, even when no words went with them.
+      const files = this.db.all('SELECT kind, filename, extracted_text FROM attachments WHERE message_id = ?', m.id)
+        .map((a) => `[${m.role === 'user' ? 'The user shared' : 'Sent'} ${a.kind === 'image' ? 'a photo' : `a ${a.kind}`}: ${a.filename}${a.extracted_text ? ` — ${a.extracted_text.slice(0, 600)}` : ''}]`);
+      const text = m.text.slice(0, m.role === 'user' ? 1500 : (detailed ? 1600 : 800));
+      const line = [files.join('\n'), text].filter(Boolean).join('\n');
+      return line ? `${m.role === 'user' ? 'User' : 'Assistant'}: ${line}` : '';
+    }).filter(Boolean).join('\n\n');
   }
   async #postTurn(entry) {
     const { chat, user } = entry;
@@ -579,9 +586,12 @@ export class RunManager {
     // Learn every few messages, and right away when the person says to remember or forget something.
     const lastUser = this.db.get("SELECT text FROM messages WHERE chat_id = ? AND role = 'user' ORDER BY seq DESC LIMIT 1", chat.id)?.text ?? '';
     const asked = /\b(remember|forget|don'?t forget|keep in mind|from now on|call me|my name is|note that)\b/i.test(lastUser);
-    if (chat.use_memory && (asked || (turns - 1) % memEvery === 0)) {
+    // An assistant should remember a photo it was shown right away, while the details are fresh.
+    const lastUserId = this.db.get("SELECT id FROM messages WHERE chat_id = ? AND role = 'user' ORDER BY seq DESC LIMIT 1", chat.id)?.id;
+    const sharedPhoto = Boolean(chat.assistant_id && lastUserId && this.db.get("SELECT 1 AS x FROM attachments WHERE message_id = ? AND kind = 'image'", lastUserId));
+    if (chat.use_memory && (asked || sharedPhoto || (turns - 1) % memEvery === 0)) {
       const asst = chat.assistant_id ? this.db.get('SELECT id, name FROM assistants WHERE id = ?', chat.assistant_id) : null;
-      const memory = await this.memory.extractAfterTurn({ userId: user.id, chatId: chat.id, cand: entry.used, assistantId: asst?.id ?? null, assistantName: asst?.name ?? null, transcript: this.#recentExchange(chat.id, asked ? 1 : Math.min(turns, memEvery)) });
+      const memory = await this.memory.extractAfterTurn({ userId: user.id, chatId: chat.id, cand: entry.used, assistantId: asst?.id ?? null, assistantName: asst?.name ?? null, transcript: this.#recentExchange(chat.id, sharedPhoto ? 2 : asked ? 1 : Math.min(turns, memEvery), { detailed: Boolean(asst) }), sharedPhoto });
       if (memory) out.memory = memory;
     }
     const titleEvery = every('title_regen_every', 25);
