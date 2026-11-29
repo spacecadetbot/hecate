@@ -34,7 +34,7 @@ test('assistants: create, list, edit, and stay private to their owner', async ()
 
 test('an assistant chat uses its persona and only its own memory', async () => {
   await ctx.api('POST', '/v1/memories', { token: owner.token, body: { text: 'Owen drinks tea' } });
-  const a = (await ctx.api('POST', '/v1/assistants', { token: owner.token, body: { name: 'Nova', persona: 'You are a space pilot.', appearance: 'silver hair', read_main_memory: false } })).json;
+  const a = (await ctx.api('POST', '/v1/assistants', { token: owner.token, body: { name: 'Nova', rules: 'Never swear. Keep replies under 3 sentences.', persona: 'You are a space pilot.', appearance: 'silver hair', read_main_memory: false } })).json;
   assert.equal(a.read_main_memory, false);
   await ctx.api('POST', `/v1/assistants/${a.id}/memories`, { token: owner.token, body: { text: 'Owen flew with Nova once' } });
   const chat = (await ctx.api('POST', '/v1/chats', { token: owner.token, body: { assistant_id: a.id } })).json;
@@ -43,6 +43,8 @@ test('an assistant chat uses its persona and only its own memory', async () => {
   const req = llm.state.requests.filter((b) => sys(b).includes('You are Nova')).at(-1);
   assert.ok(req, 'persona reached the model');
   assert.match(sys(req), /space pilot/);
+  assert.match(sys(req), /Your rules[\s\S]*Never swear/);
+  assert.ok(sys(req).indexOf('Never swear') < sys(req).indexOf('space pilot'), 'rules come before personality');
   assert.match(sys(req), /silver hair/);
   assert.match(sys(req), /Owen flew with Nova once/);
   assert.doesNotMatch(sys(req), /Owen drinks tea/);

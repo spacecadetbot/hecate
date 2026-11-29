@@ -16,7 +16,8 @@ class RunError extends Error { constructor(code, message) { super(message); this
 /** The system prompt of an assistant (a character): who it is, plus how to stay in character. */
 function assistantPrompt(a) {
   let s = `You are ${a.name}.`;
-  if (a.persona.trim()) s += `\n\n${a.persona.trim()}`;
+  if (a.rules?.trim()) s += `\n\nYour rules. Follow these in every reply, always:\n${a.rules.trim()}`;
+  if (a.persona.trim()) s += `\n\nYour personality, who you are and how you talk:\n${a.persona.trim()}`;
   if (a.appearance.trim()) s += `\n\nHow you look (use this when describing yourself):\n${a.appearance.trim()}`;
   s += `\n\nStay in character as ${a.name}. This conversation is private between you and the user.`;
   return s;

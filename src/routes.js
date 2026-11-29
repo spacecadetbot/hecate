@@ -318,7 +318,7 @@ export function registerRoutes(r, app) {
 
   // ---------- assistants (characters: a persona, an appearance, and a private memory) ----------
   const avatarFile = (id) => `${config.dataDir}/avatars/${id}`;
-  const assistantPub = (a) => ({ id: a.id, name: a.name, persona: a.persona, appearance: a.appearance, read_main_memory: Boolean(a.read_main_memory), has_avatar: Boolean(a.avatar_mime), avatar_version: a.avatar_updated_at ?? null, created_at: iso(a.created_at), updated_at: iso(a.updated_at) });
+  const assistantPub = (a) => ({ id: a.id, name: a.name, rules: a.rules, persona: a.persona, appearance: a.appearance, read_main_memory: Boolean(a.read_main_memory), has_avatar: Boolean(a.avatar_mime), avatar_version: a.avatar_updated_at ?? null, created_at: iso(a.created_at), updated_at: iso(a.updated_at) });
   const getAssistant = (id, user) => {
     const a = db.get('SELECT * FROM assistants WHERE id = ?', id);
     if (!a || a.user_id !== user.id) throw err(404, 'not_found', 'Assistant not found');
@@ -330,8 +330,8 @@ export function registerRoutes(r, app) {
     const name = str(b.name ?? '', 'name', 80).trim();
     if (!name) throw err(400, 'invalid_request', 'name is required');
     const id = newId('ast');
-    db.run('INSERT INTO assistants(id, user_id, name, persona, appearance, read_main_memory, created_at, updated_at) VALUES(?,?,?,?,?,?,?,?)',
-      id, c.user.id, name, str(b.persona ?? '', 'persona', 30000), str(b.appearance ?? '', 'appearance', 4000), b.read_main_memory === false ? 0 : 1, now(), now());
+    db.run('INSERT INTO assistants(id, user_id, name, rules, persona, appearance, read_main_memory, created_at, updated_at) VALUES(?,?,?,?,?,?,?,?,?)',
+      id, c.user.id, name, str(b.rules ?? '', 'rules', 30000), str(b.persona ?? '', 'persona', 30000), str(b.appearance ?? '', 'appearance', 4000), b.read_main_memory === false ? 0 : 1, now(), now());
     return created(assistantPub(db.get('SELECT * FROM assistants WHERE id = ?', id)));
   });
   r.get('/v1/assistants/:id', (c) => assistantPub(getAssistant(c.params.id, c.user)));
@@ -339,7 +339,8 @@ export function registerRoutes(r, app) {
     const a = getAssistant(c.params.id, c.user); const b = c.body;
     const name = 'name' in b ? str(b.name, 'name', 80).trim() : a.name;
     if (!name) throw err(400, 'invalid_request', 'name is required');
-    db.run('UPDATE assistants SET name=?, persona=?, appearance=?, read_main_memory=?, updated_at=? WHERE id=?', name,
+    db.run('UPDATE assistants SET name=?, rules=?, persona=?, appearance=?, read_main_memory=?, updated_at=? WHERE id=?', name,
+      'rules' in b ? str(b.rules ?? '', 'rules', 30000) : a.rules,
       'persona' in b ? str(b.persona ?? '', 'persona', 30000) : a.persona, 'appearance' in b ? str(b.appearance ?? '', 'appearance', 4000) : a.appearance,
       'read_main_memory' in b ? Boolean(b.read_main_memory) : a.read_main_memory, now(), a.id);
     return assistantPub(db.get('SELECT * FROM assistants WHERE id = ?', a.id));
