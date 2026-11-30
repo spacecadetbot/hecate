@@ -128,30 +128,80 @@ test('an assistant has a picture that can be set, fetched and removed', async ()
   assert.equal((await ctx.api('GET', `/v1/assistants/${a.id}`, { token: owner.token })).json.has_avatar, false);
 });
 
-test('a photo shared with an assistant is remembered right away, with the photo in what the memory writer sees', async () => {
-  const a = (await ctx.api('POST', '/v1/assistants', { token: owner.token, body: { name: 'Photo', persona: 'Friendly.' } })).json;
+const writerCalls = () => llm.state.requests.filter((b) => sys(b).includes('private long-term memory') && !sys(b).includes('pressed "remember"'));
+const say = (chatId, text, extra = {}) => sse(ctx, `/v1/chats/${chatId}/messages`, { token: owner.token, method: 'POST', body: { text, stream: true, ...extra } });
+const settle = () => new Promise((r) => setTimeout(r, 400));
+
+test('an assistant writes memories on its own schedule, not after every reply', async () => {
+  const a = (await ctx.api('POST', '/v1/assistants', { token: owner.token, body: { name: 'Calm', persona: 'Friendly.', memory_every: 3 } })).json;
+  assert.equal(a.memory_every, 3);
+  assert.equal((await ctx.api('POST', '/v1/assistants', { token: owner.token, body: { name: 'Default' } })).json.memory_every, 8);
+  assert.equal((await ctx.api('PATCH', `/v1/assistants/${a.id}`, { token: owner.token, body: { memory_every: 999 } })).json.memory_every, 50);
+  await ctx.api('PATCH', `/v1/assistants/${a.id}`, { token: owner.token, body: { memory_every: 3 } });
+  const chat = (await ctx.api('POST', '/v1/chats', { token: owner.token, body: { assistant_id: a.id } })).json;
+  const before = writerCalls().length;
+  await say(chat.id, 'one'); await say(chat.id, 'two'); await settle();
+  assert.equal(writerCalls().length, before, 'nothing written after the first two replies, even though the assistant talks about itself');
+  await say(chat.id, 'three'); await settle();
+  assert.equal(writerCalls().length, before + 1, 'one recap after three messages');
+  // saying "remember" is acted on right away
+  await say(chat.id, 'please remember my birthday is in May'); await settle();
+  assert.equal(writerCalls().length, before + 2);
+});
+
+test('memory frequency 0 means only when asked', async () => {
+  const a = (await ctx.api('POST', '/v1/assistants', { token: owner.token, body: { name: 'Quiet', persona: 'Friendly.', memory_every: 0 } })).json;
+  const chat = (await ctx.api('POST', '/v1/chats', { token: owner.token, body: { assistant_id: a.id } })).json;
+  const before = writerCalls().length;
+  for (const t of ['a', 'b', 'c', 'd', 'e']) await say(chat.id, t);
+  await settle();
+  assert.equal(writerCalls().length, before);
+  await say(chat.id, 'forget my old address'); await settle();
+  assert.equal(writerCalls().length, before + 1);
+});
+
+test('a photo is in what the memory writer sees at the next recap', async () => {
+  const a = (await ctx.api('POST', '/v1/assistants', { token: owner.token, body: { name: 'Photo', persona: 'Friendly.', memory_every: 2 } })).json;
   const chat = (await ctx.api('POST', '/v1/chats', { token: owner.token, body: { assistant_id: a.id } })).json;
   const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==', 'base64');
   const up = await ctx.api('POST', '/v1/attachments?filename=lake.png', { token: owner.token, raw: png, headers: { 'Content-Type': 'image/png' } });
   assert.equal(up.status, 201);
-  // not the first turn counted by the "every few messages" rule, so only the photo can trigger it
-  await sse(ctx, `/v1/chats/${chat.id}/messages`, { token: owner.token, method: 'POST', body: { text: 'hi', stream: true } });
-  await sse(ctx, `/v1/chats/${chat.id}/messages`, { token: owner.token, method: 'POST', body: { text: 'look at this', attachment_ids: [up.json.id], stream: true } });
-  await new Promise((r) => setTimeout(r, 600));
-  const seen = llm.state.requests.filter((b) => sys(b).includes('private long-term memory') && JSON.stringify(b.messages).includes('lake.png'));
+  await say(chat.id, 'hi');
+  await say(chat.id, 'look at this', { attachment_ids: [up.json.id] });
+  await settle();
+  const seen = writerCalls().filter((b) => JSON.stringify(b.messages).includes('lake.png'));
   assert.ok(seen.length >= 1, 'the memory writer was told about the photo');
   assert.match(JSON.stringify(seen.at(-1).messages), /The user shared a photo: lake\.png/);
 });
 
-test('when an assistant says something about its own life, the memory writer runs on that reply', async () => {
-  const a = (await ctx.api('POST', '/v1/assistants', { token: owner.token, body: { name: 'Selfie', persona: 'Friendly.' } })).json;
+test('the Memory button saves one message: into the assistant\'s own memory, or the main memory in a plain chat', async () => {
+  const a = (await ctx.api('POST', '/v1/assistants', { token: owner.token, body: { name: 'Jim Fan', persona: 'Friendly.', memory_every: 0 } })).json;
   const chat = (await ctx.api('POST', '/v1/chats', { token: owner.token, body: { assistant_id: a.id } })).json;
-  await sse(ctx, `/v1/chats/${chat.id}/messages`, { token: owner.token, method: 'POST', body: { text: 'one', stream: true } });
-  const before = llm.state.requests.filter((b) => sys(b).includes('private long-term memory')).length;
-  // the fake model echoes the user's text, so a reply containing "I have a dog" stands in for the assistant disclosing something
-  await sse(ctx, `/v1/chats/${chat.id}/messages`, { token: owner.token, method: 'POST', body: { text: 'I have a dog named Tony', stream: true } });
-  await new Promise((r) => setTimeout(r, 600));
-  const after = llm.state.requests.filter((b) => sys(b).includes('private long-term memory'));
-  assert.ok(after.length > before, 'memory writer ran');
-  assert.match(sys(after.at(-1)), /first person/);
+  await say(chat.id, 'I have a dog named Jim');
+  const msgs = (await ctx.api('GET', `/v1/chats/${chat.id}/messages`, { token: owner.token })).json.messages;
+  const mine = msgs.find((m) => m.role === 'user'); const hers = msgs.find((m) => m.role === 'assistant');
+  const r1 = await ctx.api('POST', `/v1/messages/${mine.id}/memory`, { token: owner.token });
+  assert.equal(r1.status, 200); assert.equal(r1.json.scope, 'assistant');
+  assert.equal(r1.json.memories[0].text, 'Owen has a dog named Rex');
+  assert.equal((await ctx.api('GET', `/v1/assistants/${a.id}/memories`, { token: owner.token })).json.memories.length, 1);
+  // the assistant's own message is remembered in the first person
+  const r2 = await ctx.api('POST', `/v1/messages/${hers.id}/memory`, { token: owner.token });
+  assert.equal(r2.status, 200);
+  const writer = llm.state.requests.filter((b) => sys(b).includes('pressed "remember"')).at(-1);
+  assert.match(sys(writer), /first person/);
+  assert.match(JSON.stringify(writer.messages), /I have a dog named Jim/);
+  // a plain chat goes to the main memory
+  const plain = (await ctx.api('POST', '/v1/chats', { token: owner.token, body: {} })).json;
+  await say(plain.id, 'I prefer short answers');
+  const pm = (await ctx.api('GET', `/v1/chats/${plain.id}/messages`, { token: owner.token })).json.messages.find((m) => m.role === 'user');
+  const r3 = await ctx.api('POST', `/v1/messages/${pm.id}/memory`, { token: owner.token });
+  assert.equal(r3.json.scope, 'main');
+  assert.ok((await ctx.api('GET', '/v1/memories', { token: owner.token })).json.memories.some((m) => m.text === 'Owen likes testing gateways'));
+  // when the writer fails, pressing the button still saves the message itself
+  llm.state.failAll = true;
+  const r4 = await ctx.api('POST', `/v1/messages/${pm.id}/memory`, { token: owner.token });
+  llm.state.failAll = false;
+  assert.equal(r4.status, 200); assert.equal(r4.json.memories[0].text, 'I prefer short answers');
+  // not somebody else's message
+  assert.equal((await ctx.api('POST', `/v1/messages/${pm.id}/memory`, { token: other.token })).status, 404);
 });

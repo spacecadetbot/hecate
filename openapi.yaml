@@ -247,6 +247,9 @@ paths:
   /v1/agents/{id}/files/zip:
     parameters: [{ $ref: '#/components/parameters/Id' }]
     get: { tags: [Agents], summary: "Download a folder (or the whole agent) as a .zip", parameters: [{ name: path, in: query, schema: { type: string } }], responses: { '200': { description: Zip } } }
+  /v1/messages/{id}/memory:
+    parameters: [{ $ref: '#/components/parameters/Id' }]
+    post: { tags: [Memory], summary: "The Memory button under a message: write 1-2 memories from this one message. In an assistant chat they go into the assistant's own memory (first person if the assistant said it), otherwise into the main memory. Saves the message text itself if the model fails.", responses: { '200': { description: "{memories[], scope: assistant|main}" }, '400': { description: Agent chat or unfinished message } } }
   /v1/assistants:
     get: { tags: [Assistants], summary: Your assistants (characters with their own persona and private memory), responses: { '200': { description: Assistants, content: { application/json: { schema: { type: object, properties: { assistants: { type: array, items: { $ref: '#/components/schemas/Assistant' } } } } } } } } }
     post:
@@ -467,10 +470,10 @@ components:
       properties: { id: { type: string }, name: { type: string }, base_url: { type: string }, default_tier: { $ref: '#/components/schemas/Tier' }, enabled: { type: boolean }, status: { type: string }, latency_ms: { type: integer, nullable: true }, last_checked_at: { type: string, nullable: true }, last_ok_at: { type: string, nullable: true }, last_error: { type: string, nullable: true }, has_api_key: { type: boolean }, model_count: { type: integer } }
     Assistant:
       type: object
-      properties: { id: { type: string }, name: { type: string }, rules: { type: string }, persona: { type: string }, appearance: { type: string, description: Added to image prompts when the picture shows the assistant }, read_main_memory: { type: boolean }, has_avatar: { type: boolean }, avatar_version: { type: integer, nullable: true }, created_at: { type: string, format: date-time }, updated_at: { type: string, format: date-time } }
+      properties: { id: { type: string }, name: { type: string }, rules: { type: string }, persona: { type: string }, appearance: { type: string, description: Added to image prompts when the picture shows the assistant }, read_main_memory: { type: boolean }, memory_every: { type: integer, description: 'Write memories after every N of your messages (0 = only when you say remember/forget or press the Memory button; default 8)' }, has_avatar: { type: boolean }, avatar_version: { type: integer, nullable: true }, created_at: { type: string, format: date-time }, updated_at: { type: string, format: date-time } }
     AssistantInput:
       type: object
-      properties: { name: { type: string }, rules: { type: string, description: Rules the assistant always follows (like a soul.md), always sent at the start of every chat }, persona: { type: string, description: Personality - who they are and how they talk }, appearance: { type: string }, read_main_memory: { type: boolean, description: Also read your main memory (default true); it only ever writes to its own } }
+      properties: { name: { type: string }, rules: { type: string, description: Rules the assistant always follows (like a soul.md), always sent at the start of every chat }, persona: { type: string, description: Personality - who they are and how they talk }, appearance: { type: string }, read_main_memory: { type: boolean, description: Also read your main memory (default true); it only ever writes to its own }, memory_every: { type: integer, minimum: 0, maximum: 50, description: 'Default 8; 0 = only when asked' } }
     Agent:
       type: object
       properties: { id: { type: string }, kind: { type: string, enum: [native, hermes], description: 'native = a Hecate agent with a folder on the gateway' }, name: { type: string }, description: { type: string, nullable: true }, persona: { type: string, nullable: true }, tier: { type: string, nullable: true }, model_id: { type: string, nullable: true }, tools: { type: array, items: { type: string } }, hermes_profile: { type: string, description: 'Hidden from the UI; defaults to <user>--<agent>. The profile must exist in Hermes.' }, has_api_key: { type: boolean }, enabled: { type: boolean }, created_at: { type: string }, updated_at: { type: string } }

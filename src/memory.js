@@ -75,6 +75,48 @@ export class Memory {
     return out;
   }
 
+
+  /**
+   * The "Memory" button on a message: the person decided this message is worth keeping.
+   * Writes 1 or 2 self-contained memories about it, using the conversation to resolve "that", "she", "there".
+   * Falls back to saving the message text itself, so pressing the button never silently does nothing.
+   * `role` is the role of the pressed message; assistantName is set in an assistant chat.
+   */
+  async rememberMessage({ userId, chatId, assistantId = null, assistantName = null, role, text, context = '', cand }) {
+    const clipped = String(text ?? '').trim().slice(0, 4000);
+    if (!clipped) return [];
+    let facts = [];
+    if (cand) {
+      try {
+        const rules = assistantName
+          ? (role === 'assistant'
+            ? [`You maintain ${assistantName}'s private long-term memory.`, `The user pressed "remember" on something ${assistantName} said. Write what ${assistantName} must stay consistent about later, in the first person from ${assistantName}'s point of view (for example "I have a dog named Jim, a beagle I adopted three years ago."). Keep names, places, numbers and the story details.`]
+            : [`You maintain ${assistantName}'s private long-term memory.`, `The user pressed "remember" on something they said. Write what ${assistantName} should remember about the user and their time together, from ${assistantName}'s point of view, with the specifics (names, places, what happened, why it matters).`])
+          : (role === 'assistant'
+            ? ['You maintain long-term memory about the user for a personal assistant (long-term memory about the user).', 'The user pressed "remember" on a reply from the assistant. Write the part worth keeping as a short self-contained fact (what was recommended, decided or explained, and what it was for).']
+            : ['You maintain long-term memory about the user for a personal assistant (long-term memory about the user).', 'The user pressed "remember" on something they said. Write it as short self-contained facts about the user.']);
+        const out = await chatOnce({
+          baseUrl: cand.server.base_url, headers: cand.server.headers, firstTokenTimeoutMs: 120000, idleTimeoutMs: 60000,
+          body: { model: cand.model.upstream_id, temperature: 0.2, messages: [
+            { role: 'system', content: [...rules,
+              'Write 1 or 2 memories, each 1 to 3 plain sentences (up to about 300 characters). Use the conversation only to understand what the message refers to. Never store passwords, API keys, or government/financial ID numbers.',
+              'Reply with ONLY a JSON array of strings, for example ["..."].'].join('\n') },
+            { role: 'user', content: `Conversation so far:\n${String(context).slice(-4000) || '(none)'}\n\nThe message to remember (${role === 'assistant' ? 'from the assistant' : 'from the user'}):\n${clipped}` },
+          ] },
+        });
+        const s1 = out.indexOf('['), e1 = out.lastIndexOf(']');
+        if (s1 !== -1 && e1 > s1) facts = JSON.parse(out.slice(s1, e1 + 1)).filter((x) => typeof x === 'string' && x.trim());
+      } catch (e) { log.debug('remember-message writer failed, saving the text itself:', e.message); }
+    }
+    if (!facts.length) facts = [clipped.length > 600 ? `${clipped.slice(0, 597)}...` : clipped];
+    const saved = [];
+    for (const f of facts.slice(0, 2)) {
+      const m = await this.add(userId, { text: f.trim().slice(0, assistantName ? 700 : 500), source: 'manual', chatId, assistantId });
+      if (m) saved.push(m);
+    }
+    return saved;
+  }
+
   /**
    * Background: ask the model that just answered (so nothing has to be swapped in) to keep the user's memory up to date:
    * add new lasting facts, correct ones that changed, and drop ones the user asked to forget or that are now wrong.

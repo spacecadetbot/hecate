@@ -1,6 +1,6 @@
 import { SEARCH_GUIDE } from './search.js';
 import { IMAGE_GUIDE, IMAGE_FORCE, wantsImage, stripToolJunk } from './images.js';
-import { err, newId, now, iso, parseJson, log, truncate } from './util.js';
+import { err, newId, now, iso, parseJson, log, truncate, sleep } from './util.js';
 import { streamChat, chatOnce, UpstreamError, CancelledError } from './llm.js';
 
 export const EVENT_TYPES = [
@@ -29,6 +29,7 @@ export const DISCLAIMER = "Keep in mind, I'm a local assistant powered by AI and
 export class RunManager {
   constructor({ db, config, registry, media, memory, settings, hermes, search, images, native }) {
     Object.assign(this, { db, config, registry, media, memory, settings, hermes, search, images, native });
+    this.memoryDue = new Set(); // chats whose memory writing was postponed because the person kept talking
     this.active = new Map();
     this.post = new Map(); // run id -> promise of background work (memory learning) that follows a finished run
   }
@@ -593,19 +594,25 @@ export class RunManager {
     if (!entry.text || chat.agent_id || !entry.used) return out;
     const turns = this.db.get('SELECT COUNT(*) AS c FROM messages WHERE chat_id = ? AND role = ?', chat.id, 'user').c;
     const every = (key, fallback) => Math.max(1, Number(this.settings.get(key)) || fallback);
-    const memEvery = every('memory_extract_every', 4);
-    // Learn every few messages, and right away when the person says to remember or forget something.
+    const asst = chat.assistant_id ? this.db.get('SELECT id, name, memory_every FROM assistants WHERE id = ?', chat.assistant_id) : null;
+    // Plain chats: every few messages. Assistants: their own setting (0 = only when asked, or with the Memory button).
+    const memEvery = asst ? Math.max(0, Number(asst.memory_every) || 0) : every('memory_extract_every', 4);
     const lastUser = this.db.get("SELECT text FROM messages WHERE chat_id = ? AND role = 'user' ORDER BY seq DESC LIMIT 1", chat.id)?.text ?? '';
+    // Saying "remember ..." or "forget ..." is acted on right away.
     const asked = /\b(remember|forget|don'?t forget|keep in mind|from now on|call me|my name is|note that)\b/i.test(lastUser);
-    // An assistant should remember a photo it was shown right away, while the details are fresh.
-    const lastUserId = this.db.get("SELECT id FROM messages WHERE chat_id = ? AND role = 'user' ORDER BY seq DESC LIMIT 1", chat.id)?.id;
-    const sharedPhoto = Boolean(chat.assistant_id && lastUserId && this.db.get("SELECT 1 AS x FROM attachments WHERE message_id = ? AND kind = 'image'", lastUserId));
-    // An assistant that tells the user something about its own life ("I have a dog named Tony") has to stay consistent later.
-    const selfDisclosure = Boolean(chat.assistant_id) && /\b(I have|I've got|I had|I own|I adopted|I grew up|I was born|I'm from|I live|I work|I named|I'm called|my (?:dog|cat|pet|sister|brother|mom|mother|dad|father|family|husband|wife|boyfriend|girlfriend|partner|kid|kids|son|daughter|job|home|house|apartment|car|hobby|favorite|favourite|name))\b/i.test(entry.text);
-    if (chat.use_memory && (asked || sharedPhoto || selfDisclosure || (turns - 1) % memEvery === 0)) {
-      const asst = chat.assistant_id ? this.db.get('SELECT id, name FROM assistants WHERE id = ?', chat.assistant_id) : null;
-      const memory = await this.memory.extractAfterTurn({ userId: user.id, chatId: chat.id, cand: entry.used, assistantId: asst?.id ?? null, assistantName: asst?.name ?? null, transcript: this.#recentExchange(chat.id, sharedPhoto ? 2 : asked ? 1 : Math.min(turns, memEvery), { detailed: Boolean(asst) }), sharedPhoto });
-      if (memory) out.memory = memory;
+    const periodic = asst ? memEvery > 0 && turns % memEvery === 0 : (turns - 1) % memEvery === 0;
+    const due = this.memoryDue.has(chat.id);
+    if (chat.use_memory && (asked || periodic || due)) {
+      // Writing memories is one more request to the same model: give the person a moment to send the next message,
+      // and if they do, wait for a quieter moment instead of slowing their reply down.
+      if (!asked && this.config.memoryDelayMs) await sleep(this.config.memoryDelayMs);
+      if (!asked && [...this.active.values()].some((e) => e.user.id === user.id)) this.memoryDue.add(chat.id);
+      else {
+        this.memoryDue.delete(chat.id);
+        const exchanges = asked ? 1 : Math.min(turns, due ? Math.max(memEvery, 4) * 2 : Math.max(memEvery, 1));
+        const memory = await this.memory.extractAfterTurn({ userId: user.id, chatId: chat.id, cand: entry.used, assistantId: asst?.id ?? null, assistantName: asst?.name ?? null, transcript: this.#recentExchange(chat.id, exchanges, { detailed: Boolean(asst) }) });
+        if (memory) out.memory = memory;
+      }
     }
     const titleEvery = every('title_regen_every', 25);
     if (this.settings.get('title_generation') && (turns === 1 || turns % titleEvery === 0)) await this.#generateTitle(chat.id, entry, turns);

@@ -62,6 +62,8 @@ export function loadConfig(o = {}) {
     contextChars: o.contextChars ?? num(env.HECATE_CONTEXT_CHARS, 48000),
     // Agents may only open public web pages unless the owner turns this on (for example to reach a service on the home network).
     agentFetchPrivate: o.agentFetchPrivate ?? bool(env.HECATE_AGENT_FETCH_PRIVATE, false),
+    // After a reply, memory writing waits this long and is skipped if the person has already sent another message (it catches up later).
+    memoryDelayMs: o.memoryDelayMs ?? num(env.HECATE_MEMORY_DELAY_MS, 4000),
     maxConcurrentRunsPerUser: num(env.HECATE_MAX_RUNS_PER_USER, 4),
     eventRetentionDays: num(env.HECATE_EVENT_RETENTION_DAYS, 3),
 

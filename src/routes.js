@@ -380,7 +380,7 @@ export function registerRoutes(r, app) {
 
   // ---------- assistants (characters: a persona, an appearance, and a private memory) ----------
   const avatarFile = (id) => `${config.dataDir}/avatars/${id}`;
-  const assistantPub = (a) => ({ id: a.id, name: a.name, rules: a.rules, persona: a.persona, appearance: a.appearance, read_main_memory: Boolean(a.read_main_memory), has_avatar: Boolean(a.avatar_mime), avatar_version: a.avatar_updated_at ?? null, created_at: iso(a.created_at), updated_at: iso(a.updated_at) });
+  const assistantPub = (a) => ({ id: a.id, name: a.name, rules: a.rules, persona: a.persona, appearance: a.appearance, read_main_memory: Boolean(a.read_main_memory), memory_every: a.memory_every ?? 8, has_avatar: Boolean(a.avatar_mime), avatar_version: a.avatar_updated_at ?? null, created_at: iso(a.created_at), updated_at: iso(a.updated_at) });
   const getAssistant = (id, user) => {
     const a = db.get('SELECT * FROM assistants WHERE id = ?', id);
     if (!a || a.user_id !== user.id) throw err(404, 'not_found', 'Assistant not found');
@@ -392,8 +392,8 @@ export function registerRoutes(r, app) {
     const name = str(b.name ?? '', 'name', 80).trim();
     if (!name) throw err(400, 'invalid_request', 'name is required');
     const id = newId('ast');
-    db.run('INSERT INTO assistants(id, user_id, name, rules, persona, appearance, read_main_memory, created_at, updated_at) VALUES(?,?,?,?,?,?,?,?,?)',
-      id, c.user.id, name, str(b.rules ?? '', 'rules', 30000), str(b.persona ?? '', 'persona', 30000), str(b.appearance ?? '', 'appearance', 4000), b.read_main_memory === false ? 0 : 1, now(), now());
+    db.run('INSERT INTO assistants(id, user_id, name, rules, persona, appearance, read_main_memory, memory_every, created_at, updated_at) VALUES(?,?,?,?,?,?,?,?,?,?)',
+      id, c.user.id, name, str(b.rules ?? '', 'rules', 30000), str(b.persona ?? '', 'persona', 30000), str(b.appearance ?? '', 'appearance', 4000), b.read_main_memory === false ? 0 : 1, int(b.memory_every, 8, 0, 50), now(), now());
     return created(assistantPub(db.get('SELECT * FROM assistants WHERE id = ?', id)));
   });
   r.get('/v1/assistants/:id', (c) => assistantPub(getAssistant(c.params.id, c.user)));
@@ -401,10 +401,11 @@ export function registerRoutes(r, app) {
     const a = getAssistant(c.params.id, c.user); const b = c.body;
     const name = 'name' in b ? str(b.name, 'name', 80).trim() : a.name;
     if (!name) throw err(400, 'invalid_request', 'name is required');
-    db.run('UPDATE assistants SET name=?, rules=?, persona=?, appearance=?, read_main_memory=?, updated_at=? WHERE id=?', name,
+    db.run('UPDATE assistants SET name=?, rules=?, persona=?, appearance=?, read_main_memory=?, memory_every=?, updated_at=? WHERE id=?', name,
       'rules' in b ? str(b.rules ?? '', 'rules', 30000) : a.rules,
       'persona' in b ? str(b.persona ?? '', 'persona', 30000) : a.persona, 'appearance' in b ? str(b.appearance ?? '', 'appearance', 4000) : a.appearance,
-      'read_main_memory' in b ? Boolean(b.read_main_memory) : a.read_main_memory, now(), a.id);
+      'read_main_memory' in b ? Boolean(b.read_main_memory) : a.read_main_memory,
+      'memory_every' in b ? int(b.memory_every, 8, 0, 50) : a.memory_every, now(), a.id);
     return assistantPub(db.get('SELECT * FROM assistants WHERE id = ?', a.id));
   });
   r.delete('/v1/assistants/:id', (c) => {
@@ -415,6 +416,22 @@ export function registerRoutes(r, app) {
       db.run('DELETE FROM memories WHERE assistant_id = ?', a.id);
       db.run('DELETE FROM assistants WHERE id = ?', a.id);
     });
+  });
+  // The "Memory" button under a message: the person says this one is worth remembering.
+  r.post('/v1/messages/:id/memory', async (c) => {
+    const m = db.get('SELECT * FROM messages WHERE id = ?', c.params.id);
+    if (!m || m.user_id !== c.user.id) throw err(404, 'not_found', 'Message not found');
+    const chat = getChat(m.chat_id, c.user);
+    if (chat.agent_id) throw err(400, 'invalid_request', 'Agents keep their own notes in their folder');
+    if (!['user', 'assistant'].includes(m.role) || m.status !== 'complete' || !m.text.trim()) throw err(400, 'invalid_request', 'Only a finished message with text can be remembered');
+    const asst = chat.assistant_id ? db.get('SELECT id, name FROM assistants WHERE id = ?', chat.assistant_id) : null;
+    // Prefer the model that has been answering in this chat, so LM Studio does not have to swap models.
+    const last = db.get('SELECT model_id FROM runs WHERE chat_id = ? AND model_id IS NOT NULL ORDER BY created_at DESC LIMIT 1', chat.id);
+    const cand = registry.pick({ tier: 'fast', modelId: last?.model_id ?? undefined })[0] ?? null;
+    const context = db.all("SELECT role, text FROM messages WHERE chat_id = ? AND seq <= ? AND role IN ('user','assistant') AND status = 'complete' ORDER BY seq DESC LIMIT 8", chat.id, m.seq).reverse()
+      .map((x) => `${x.role === 'user' ? 'User' : (asst?.name ?? 'Assistant')}: ${truncate(x.text, 700)}`).join('\n');
+    const saved = await memory.rememberMessage({ userId: c.user.id, chatId: chat.id, assistantId: asst?.id ?? null, assistantName: asst?.name ?? null, role: m.role, text: m.text, context, cand });
+    return { memories: saved, scope: asst ? 'assistant' : 'main' };
   });
   r.put('/v1/assistants/:id/avatar', async (c) => {
     const a = getAssistant(c.params.id, c.user);

@@ -213,7 +213,7 @@ export async function startFakeHermes() {
 
 export async function boot(overrides = {}) {
   const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'hecate-test-'));
-  const gw = createGateway({ dataDir, port: 0, host: '127.0.0.1', devLogin: true, noDotEnv: true, logLevel: 'error', healthIntervalMs: 600000, ...overrides });
+  const gw = createGateway({ dataDir, port: 0, host: '127.0.0.1', devLogin: true, noDotEnv: true, memoryDelayMs: 0, logLevel: 'error', healthIntervalMs: 600000, ...overrides });
   const port = await gw.start();
   const base = `http://127.0.0.1:${port}`;
   async function api(method, p, { token, body, headers = {}, raw } = {}) {
