@@ -127,6 +127,10 @@ const MIGRATION_V8 = `
 ALTER TABLE assistants ADD COLUMN rules TEXT NOT NULL DEFAULT '';
 `;
 
+const MIGRATION_V9 = `
+ALTER TABLE agents ADD COLUMN kind TEXT NOT NULL DEFAULT 'hermes';
+`;
+
 export function openDb(file) {
   const db = new DatabaseSync(file);
   db.exec('PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL; PRAGMA foreign_keys=ON; PRAGMA busy_timeout=5000;');
@@ -139,6 +143,7 @@ export function openDb(file) {
   if (v < 6) { db.exec('BEGIN'); db.exec(MIGRATION_V6); db.exec('PRAGMA user_version = 6'); db.exec('COMMIT'); }
   if (v < 7) { db.exec('BEGIN'); db.exec(MIGRATION_V7); db.exec('PRAGMA user_version = 7'); db.exec('COMMIT'); }
   if (v < 8) { db.exec('BEGIN'); db.exec(MIGRATION_V8); db.exec('PRAGMA user_version = 8'); db.exec('COMMIT'); }
+  if (v < 9) { db.exec('BEGIN'); db.exec(MIGRATION_V9); db.exec('PRAGMA user_version = 9'); db.exec('COMMIT'); }
 
   const cache = new Map();
   const st = (sql) => { let s = cache.get(sql); if (!s) { s = db.prepare(sql); cache.set(sql, s); } return s; };

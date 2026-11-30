@@ -3,6 +3,9 @@ import { err, newId, now, iso, parseJson, slugify, truncate } from './util.js';
 import { Reply, created, openSSE, readBody } from './http.js';
 import { EVENT_TYPES, isTerminal } from './runs.js';
 import { TIERS } from './servers.js';
+import { MIME_BY_EXT } from './media.js';
+import { normalizeSettings } from './agents.js';
+import { makeZip } from './agentfs.js';
 
 const int = (v, d, min, max) => Math.min(max, Math.max(min, Number.isFinite(Number(v)) && v !== undefined && v !== '' ? Math.trunc(Number(v)) : d));
 const str = (v, name, max = 200) => {
@@ -12,7 +15,7 @@ const str = (v, name, max = 200) => {
 };
 
 export function registerRoutes(r, app) {
-  const { db, config, auth, settings, registry, media, memory, runs, hermes, limiter } = app;
+  const { db, config, auth, settings, registry, media, memory, runs, hermes, limiter, native } = app;
 
   const chatPub = (c) => ({
     id: c.id, title: c.title, pinned: Boolean(c.pinned), agent_id: c.agent_id, assistant_id: c.assistant_id ?? null, model_prefs: parseJson(c.model_prefs, {}),
@@ -26,7 +29,7 @@ export function registerRoutes(r, app) {
   };
   const agentPub = (a) => ({
     id: a.id, name: a.name, description: a.description, persona: a.persona, tier: a.tier, model_id: a.model_id, tools: parseJson(a.tools, []),
-    hermes_profile: a.hermes_profile, has_api_key: Boolean(a.hermes_api_key_enc), enabled: Boolean(a.enabled), created_at: iso(a.created_at), updated_at: iso(a.updated_at),
+    kind: a.kind ?? 'hermes', hermes_profile: a.hermes_profile, has_api_key: Boolean(a.hermes_api_key_enc), enabled: Boolean(a.enabled), created_at: iso(a.created_at), updated_at: iso(a.updated_at),
   });
   const runParams = (b) => {
     if (b.tier !== undefined && !TIERS.includes(b.tier)) throw err(400, 'invalid_request', `tier must be one of ${TIERS.join(', ')}`);
@@ -42,7 +45,7 @@ export function registerRoutes(r, app) {
     const users = db.get('SELECT COUNT(*) AS c FROM users').c;
     return {
       name: config.name, version: config.version, api_version: config.apiVersion,
-      features: ['chats', 'sse_streaming', 'resumable_runs', 'think_harder', 'attachments', 'memory', 'agents', 'model_registry', 'openai_passthrough', ...(app.search.available ? ['web_search'] : []), ...(app.images.available ? ['image_generation'] : [])],
+      features: ['chats', 'sse_streaming', 'resumable_runs', 'think_harder', 'attachments', 'memory', 'agents', 'native_agents', 'agent_files', 'model_registry', 'openai_passthrough', ...(app.search.available ? ['web_search'] : []), ...(app.images.available ? ['image_generation'] : [])],
       auth: { apple: Boolean(config.appleBundleId), dev: config.devLogin, invite_required: users > 0 && !settings.get('open_signup'), needs_owner: users === 0 },
       tiers: TIERS, events: EVENT_TYPES,
       limits: { max_upload_bytes: config.maxUploadBytes, context_chars: config.contextChars },
@@ -258,12 +261,12 @@ export function registerRoutes(r, app) {
     media.removeFiles(a);
     db.run('DELETE FROM attachments WHERE id = ?', a.id);
   });
-  const serveFile = (c, file, mime, filename) => {
+  const serveFile = (c, file, mime, filename, { extra = {}, download = false } = {}) => {
     if (!file || !fs.existsSync(file)) throw err(404, 'not_found', 'File is no longer on disk');
     const size = fs.statSync(file).size;
     let start = 0; let end = size - 1; let status = 200;
     const m = /^bytes=(\d*)-(\d*)$/.exec(c.req.headers.range ?? '');
-    const headers = { 'Content-Type': mime, 'Accept-Ranges': 'bytes', 'Content-Disposition': `inline; filename*=UTF-8''${encodeURIComponent(filename)}`, 'Cache-Control': 'private, max-age=3600' };
+    const headers = { 'Content-Type': mime, 'Accept-Ranges': 'bytes', 'Content-Disposition': `${download ? 'attachment' : 'inline'}; filename*=UTF-8''${encodeURIComponent(filename)}`, 'Cache-Control': 'private, max-age=3600', ...extra };
     if (m && (m[1] || m[2])) {
       if (m[1] === '') start = Math.max(0, size - Number(m[2])); else { start = Number(m[1]); if (m[2]) end = Math.min(end, Number(m[2])); }
       if (start > end || start >= size) { c.res.writeHead(416, { 'Content-Range': `bytes */${size}` }); return c.res.end(); }
@@ -291,10 +294,13 @@ export function registerRoutes(r, app) {
     if (!name) throw err(400, 'invalid_request', 'name is required');
     if (b.tier !== undefined && b.tier !== null && !TIERS.includes(b.tier)) throw err(400, 'invalid_request', `tier must be one of ${TIERS.join(', ')}`);
     const id = newId('agt');
-    db.run('INSERT INTO agents(id, user_id, name, description, persona, tier, model_id, tools, hermes_profile, hermes_api_key_enc, enabled, created_at, updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)',
-      id, c.user.id, name, b.description ?? null, b.persona ?? null, b.tier ?? null, b.model_id ?? null, JSON.stringify(b.tools ?? []),
-      b.hermes_profile ? str(b.hermes_profile, 'hermes_profile', 80) : `${c.user.id.slice(-6)}--${slugify(name)}`,
-      app.secrets.seal(b.hermes_api_key), 1, now(), now());
+    // New agents are Hecate's own (a folder on the gateway). Hermes-backed agents are only made when asked for.
+    const kind = b.kind === 'hermes' || b.hermes_profile || b.hermes_api_key ? 'hermes' : 'native';
+    db.run('INSERT INTO agents(id, user_id, name, description, persona, tier, model_id, tools, hermes_profile, hermes_api_key_enc, enabled, kind, created_at, updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)',
+      id, c.user.id, name, b.description ? str(b.description, 'description', 2000) : null, b.persona ?? null, b.tier ?? null, b.model_id ?? null, JSON.stringify(b.tools ?? []),
+      kind === 'hermes' ? (b.hermes_profile ? str(b.hermes_profile, 'hermes_profile', 80) : `${c.user.id.slice(-6)}--${slugify(name)}`) : null,
+      kind === 'hermes' ? app.secrets.seal(b.hermes_api_key) : null, 1, kind, now(), now());
+    if (kind === 'native') native.create(db.get('SELECT * FROM agents WHERE id = ?', id));
     return created(agentPub(db.get('SELECT * FROM agents WHERE id = ?', id)));
   });
   const getAgent = (id, user) => {
@@ -313,8 +319,64 @@ export function registerRoutes(r, app) {
       'hermes_api_key' in b ? app.secrets.seal(b.hermes_api_key) : a.hermes_api_key_enc, 'enabled' in b ? Boolean(b.enabled) : a.enabled, now(), a.id);
     return agentPub(db.get('SELECT * FROM agents WHERE id = ?', a.id));
   });
-  r.delete('/v1/agents/:id', (c) => { const a = getAgent(c.params.id, c.user); db.run('DELETE FROM agents WHERE id = ?', a.id); });
-  r.get('/v1/agents/:id/status', async (c) => hermes.status(getAgent(c.params.id, c.user)));
+  r.delete('/v1/agents/:id', (c) => {
+    const a = getAgent(c.params.id, c.user);
+    if (a.kind === 'native') {
+      for (const chat of db.all('SELECT * FROM chats WHERE agent_id = ?', a.id)) deleteChat(chat);
+      native.fs.destroy(a.id);
+    }
+    db.run('DELETE FROM agents WHERE id = ?', a.id);
+  });
+  r.get('/v1/agents/:id/status', async (c) => { const a = getAgent(c.params.id, c.user); return a.kind === 'native' ? { ok: true, kind: 'native' } : hermes.status(a); });
+
+  // ---------- native agents: settings, skills, and the agent's folder (the file manager) ----------
+  const nativeAgent = (c) => {
+    const a = getAgent(c.params.id, c.user);
+    if (a.kind !== 'native') throw err(400, 'not_native', 'This agent is not a Hecate agent, so it has no folder');
+    native.fs.ensure(a.id);
+    return a;
+  };
+  const wantPath = (c, required = true) => {
+    const p = c.query.path ?? '';
+    if (required && !native.fs.clean(p)) throw err(400, 'invalid_request', 'path is required');
+    return p;
+  };
+  r.get('/v1/agents/:id/settings', (c) => native.settings(nativeAgent(c).id));
+  r.put('/v1/agents/:id/settings', (c) => { const a = nativeAgent(c); native.saveSettings(a.id, c.body); return native.settings(a.id); });
+  r.get('/v1/agents/:id/skills', (c) => ({ skills: native.skills(nativeAgent(c).id) }));
+  r.get('/v1/agents/:id/files', (c) => {
+    const a = nativeAgent(c); const p = native.fs.clean(c.query.path ?? '');
+    const here = p ? native.fs.stat(a.id, p) : { name: '', path: '', type: 'dir' };
+    if (here.type !== 'dir') return { path: p, type: 'file', entry: here, entries: [] };
+    return { path: p, type: 'dir', entries: native.fs.list(a.id, p) };
+  });
+  r.get('/v1/agents/:id/file', (c) => {
+    const a = nativeAgent(c); const p = wantPath(c);
+    const e = native.fs.stat(a.id, p);
+    if (e.type !== 'file') throw err(400, 'not_a_file', 'That is a folder, not a file');
+    const ext = e.name.split('.').pop().toLowerCase();
+    const mime = MIME_BY_EXT[ext] ?? (/^(md|markdown|txt|log|csv|json|ya?ml|toml|py|js|ts|swift|sh|html?|css)$/.test(ext) ? 'text/plain' : 'application/octet-stream');
+    serveFile(c, native.fs.resolve(a.id, p).abs, /^text\/|json|xml/.test(mime) ? `${mime}; charset=utf-8` : mime, e.name, { extra: { 'X-Hecate-Version': e.version, 'Cache-Control': 'no-store' }, download: c.query.download === '1' });
+  });
+  r.put('/v1/agents/:id/file', async (c) => {
+    const a = nativeAgent(c); const p = wantPath(c);
+    const buf = native.checkWrite(p, await readBody(c.req, 100_000_000));
+    const entry = native.fs.write(a.id, p, buf, { ifVersion: c.req.headers['if-match'] || null });
+    return entry;
+  }, { raw: true });
+  r.delete('/v1/agents/:id/file', (c) => { const a = nativeAgent(c); native.fs.remove(a.id, wantPath(c)); });
+  r.post('/v1/agents/:id/files/mkdir', (c) => { const a = nativeAgent(c); return created(native.fs.mkdir(a.id, str(c.body.path ?? '', 'path', 1000))); });
+  r.post('/v1/agents/:id/files/move', (c) => { const a = nativeAgent(c); return native.fs.move(a.id, str(c.body.from ?? '', 'from', 1000), str(c.body.to ?? '', 'to', 1000)); });
+  r.get('/v1/agents/:id/files/zip', (c) => {
+    const a = nativeAgent(c); const p = native.fs.clean(c.query.path ?? '');
+    const files = p && native.fs.stat(a.id, p).type === 'file' ? [native.fs.stat(a.id, p)] : native.fs.walk(a.id, p);
+    if (files.reduce((n, f) => n + f.size, 0) > 500_000_000) throw err(413, 'too_large', 'That folder is too large to download as one zip. Download parts of it.');
+    const strip = p && files.length === 1 && files[0].path === p ? p.split('/').slice(0, -1).join('/') : p;
+    const zip = makeZip(files.map((f) => ({ name: strip ? f.path.slice(strip.length + 1) : f.path, data: native.fs.read(a.id, f.path, { maxBytes: 500_000_000 }).buffer })));
+    const name = `${(p.split('/').pop() || a.name).replace(/[^\w.-]+/g, '_')}.zip`;
+    c.res.writeHead(200, { 'Content-Type': 'application/zip', 'Content-Length': zip.length, 'Content-Disposition': `attachment; filename*=UTF-8''${encodeURIComponent(name)}` });
+    c.res.end(zip);
+  });
 
   // ---------- assistants (characters: a persona, an appearance, and a private memory) ----------
   const avatarFile = (id) => `${config.dataDir}/avatars/${id}`;

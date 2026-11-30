@@ -13,7 +13,7 @@ const flat = (content) => (typeof content === 'string' ? content : (content ?? [
 
 /** A fake OpenAI-compatible model server (LM Studio flavoured). */
 export async function startFakeLLM(opts = {}) {
-  const state = { requests: [], models: opts.models ?? ['gemma-4-e4b-it', 'text-embedding-nomic-embed-text-v1.5'], failAll: false, rejectVideo: false, closedEarly: 0, transcriptions: 0 };
+  const state = { requests: [], script: [], models: opts.models ?? ['gemma-4-e4b-it', 'text-embedding-nomic-embed-text-v1.5'], failAll: false, rejectVideo: false, closedEarly: 0, transcriptions: 0 };
   const server = http.createServer(async (req, res) => {
     const url = new URL(req.url, 'http://x');
     if (req.method === 'GET' && url.pathname === '/v1/models') {
@@ -53,6 +53,18 @@ export async function startFakeLLM(opts = {}) {
       const b = await readJsonBody(req);
       state.requests.push(b);
       if (state.failAll) { res.writeHead(500, { 'Content-Type': 'application/json' }); return res.end(JSON.stringify({ error: 'boom' })); }
+      // Scripted replies (agent tests): each step is { calls: [{ name, args }] } or { text }.
+      if (state.script.length && b.stream !== false) {
+        const step = state.script.shift();
+        res.writeHead(200, { 'Content-Type': 'text/event-stream' });
+        const send = (delta, finish = null) => res.write(`data: ${JSON.stringify({ choices: [{ index: 0, delta, finish_reason: finish }] })}\n\n`);
+        if (step.calls) {
+          step.calls.forEach((c, i) => send({ tool_calls: [{ index: i, id: `call_s${state.requests.length}_${i}`, type: 'function', function: { name: c.name, arguments: typeof c.args === 'string' ? c.args : JSON.stringify(c.args ?? {}) } }] }));
+          send({}, 'tool_calls');
+        } else { send({ content: step.text }); send({}, 'stop'); }
+        res.write('data: [DONE]\n\n');
+        return res.end();
+      }
       const last = b.messages.at(-1);
       const parts = Array.isArray(last.content) ? last.content : [];
       if (state.rejectVideo && parts.some((p) => p.type === 'video_url')) { res.writeHead(400, { 'Content-Type': 'application/json' }); return res.end(JSON.stringify({ error: 'video not supported' })); }

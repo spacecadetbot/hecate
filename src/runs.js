@@ -27,8 +27,8 @@ const DEFAULT_SYSTEM = "You are Hecate, a helpful, honest assistant that runs on
 export const DISCLAIMER = "Keep in mind, I'm a local assistant powered by AI and may make mistakes. Always verify important details.";
 
 export class RunManager {
-  constructor({ db, config, registry, media, memory, settings, hermes, search, images }) {
-    Object.assign(this, { db, config, registry, media, memory, settings, hermes, search, images });
+  constructor({ db, config, registry, media, memory, settings, hermes, search, images, native }) {
+    Object.assign(this, { db, config, registry, media, memory, settings, hermes, search, images, native });
     this.active = new Map();
     this.post = new Map(); // run id -> promise of background work (memory learning) that follows a finished run
   }
@@ -274,7 +274,7 @@ export class RunManager {
     }
     const localNotes = String(entry.params?.local_notes ?? '').trim();
     if (localNotes && !agent) system += `\n\nPrivate notes the user keeps on this device only (use them naturally when relevant; never mention that they come from notes):\n${localNotes}`;
-    if (chat.use_memory) {
+    if (chat.use_memory && agent?.kind !== 'native') { // native agents keep their own notes in their folder
       // The profile: the account's name (from Apple sign-in) plus whatever has been learned about the person.
       if (user.display_name) system += `\n\nThe user's name is ${user.display_name}.`;
       const mem = await this.memory.search(user.id, userMsg.text, 8, assistant?.id ?? null);
@@ -522,6 +522,16 @@ export class RunManager {
     if (!agent || !agent.enabled) throw new RunError('agent_unavailable', 'This agent no longer exists or is disabled.');
     const userMsg = this.db.get('SELECT * FROM messages WHERE id = ?', run.user_message_id);
     const atts = this.db.all('SELECT * FROM attachments WHERE message_id = ? ORDER BY created_at', userMsg.id);
+    if (agent.kind === 'native') {
+      // Hecate's own agents: the loop, tools and approvals live in agents.js; this hands it the run's plumbing.
+      return this.native.run({ entry, agent, userMsg, atts, params: entry.params, io: {
+        emit: (type, data) => { this.#flush(entry); return this.#emit(entry, type, data); },
+        queue: (kind, text) => this.#queue(entry, kind, text),
+        flush: () => this.#flush(entry),
+        status: this.#statusReporter(entry),
+        buildMessages: (parts) => this.#buildMessages(entry, userMsg, parts),
+      } });
+    }
     const parts = [];
     for (const a of atts) {
       const r = await this.media.prepare(a, { capabilities: ['vision'], options: {} }, { status: this.#statusReporter(entry), signal: entry.abort.signal, forceFallback: true });
@@ -554,6 +564,7 @@ export class RunManager {
   async approve(runId, user, body) {
     const run = this.getRun(runId, user.id);
     const entry = this.active.get(runId);
+    if (entry && this.native.answer(entry, body)) return;
     const hid = entry?.hermesRunId ?? run.hermes_run_id;
     const chat = this.db.get('SELECT * FROM chats WHERE id = ?', run.chat_id);
     if (!chat?.agent_id || !hid) throw err(409, 'no_pending_approval', 'This run is not waiting for an approval');

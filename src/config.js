@@ -60,6 +60,8 @@ export function loadConfig(o = {}) {
     firstTokenTimeoutMs: o.firstTokenTimeoutMs ?? num(env.HECATE_FIRST_TOKEN_TIMEOUT_MS, 180000),
     idleTimeoutMs: o.idleTimeoutMs ?? num(env.HECATE_IDLE_TIMEOUT_MS, 90000),
     contextChars: o.contextChars ?? num(env.HECATE_CONTEXT_CHARS, 48000),
+    // Agents may only open public web pages unless the owner turns this on (for example to reach a service on the home network).
+    agentFetchPrivate: o.agentFetchPrivate ?? bool(env.HECATE_AGENT_FETCH_PRIVATE, false),
     maxConcurrentRunsPerUser: num(env.HECATE_MAX_RUNS_PER_USER, 4),
     eventRetentionDays: num(env.HECATE_EVENT_RETENTION_DAYS, 3),
 

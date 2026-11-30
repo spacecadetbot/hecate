@@ -73,7 +73,7 @@ test('agents: Hermes attach, event translation, per-profile routing and approval
   try {
     const o = await login(g, 'owen');
     assert.equal((await g.api('POST', '/v1/chats', { token: o.token, body: { agent_id: 'agt_nope' } })).status, 404);
-    const before = await g.api('POST', '/v1/agents', { token: o.token, body: { name: 'Research Buddy', persona: 'You research things.' } });
+    const before = await g.api('POST', '/v1/agents', { token: o.token, body: { name: 'Research Buddy', persona: 'You research things.', kind: 'hermes' } });
     assert.equal(before.status, 201);
     assert.match(before.json.hermes_profile, /--research-buddy$/);
     const c0 = (await g.api('POST', '/v1/chats', { token: o.token, body: { agent_id: before.json.id } })).json.id;

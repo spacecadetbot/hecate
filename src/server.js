@@ -18,6 +18,7 @@ import { registerAdmin } from './admin.js';
 import { registerOpenAI } from './openai.js';
 import { Search } from './search.js';
 import { Images } from './images.js';
+import { NativeAgents } from './agents.js';
 
 export function createGateway(overrides = {}) {
   const config = loadConfig(overrides);
@@ -32,9 +33,10 @@ export function createGateway(overrides = {}) {
   const hermes = new Hermes({ db, settings, secrets });
   const search = new Search({ settings, secrets, baseUrl: process.env.HECATE_BRAVE_URL });
   const images = new Images({ settings, media });
-  const runs = new RunManager({ db, config, registry, media, memory, settings, hermes, search, images });
+  const native = new NativeAgents({ db, config, registry, media, search });
+  const runs = new RunManager({ db, config, registry, media, memory, settings, hermes, search, images, native });
   const limiter = new RateLimiter();
-  const app = { db, config, secrets, settings, auth, registry, media, memory, hermes, search, images, runs, limiter };
+  const app = { db, config, secrets, settings, auth, registry, media, memory, hermes, search, images, runs, limiter, native };
 
   const router = new Router();
   registerRoutes(router, app);

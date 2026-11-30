@@ -219,6 +219,34 @@ paths:
   /v1/agents/{id}/status:
     parameters: [{ $ref: '#/components/parameters/Id' }]
     get: { tags: [Agents], summary: "Is this agent's Hermes profile reachable?", responses: { '200': { description: Status } } }
+  /v1/agents/{id}/settings:
+    parameters: [{ $ref: '#/components/parameters/Id' }]
+    get: { tags: [Agents], summary: "A Hecate agent's settings (approvals, tools, offline mode, step limit, memory compression). Same data as settings.json in its folder.", responses: { '200': { description: Settings } } }
+    put: { tags: [Agents], summary: Replace the settings (validated; missing fields get defaults), responses: { '200': { description: Settings }, '400': { description: Invalid settings } } }
+  /v1/agents/{id}/skills:
+    parameters: [{ $ref: '#/components/parameters/Id' }]
+    get: { tags: [Agents], summary: "The agent's skills (skills/<name>/SKILL.md with name and description)", responses: { '200': { description: Skills } } }
+  /v1/agents/{id}/files:
+    parameters: [{ $ref: '#/components/parameters/Id' }]
+    get:
+      tags: [Agents]
+      summary: List a folder of the agent's folder (the file manager). Without path, the top.
+      parameters: [{ name: path, in: query, schema: { type: string } }]
+      responses: { '200': { description: "{path, type: dir|file, entries[{name, path, type, size, modified_at, version}]}" } }
+  /v1/agents/{id}/file:
+    parameters: [{ $ref: '#/components/parameters/Id' }, { name: path, in: query, required: true, schema: { type: string } }]
+    get: { tags: [Agents], summary: "Download a file (raw bytes, Range supported; header X-Hecate-Version; ?download=1 to save instead of view)", responses: { '200': { description: File } } }
+    put: { tags: [Agents], summary: "Create or replace a file with the raw request body. Send If-Match with the version you opened to avoid overwriting newer changes (409). settings.json must be valid.", responses: { '200': { description: Entry }, '409': { description: The file changed since it was opened } } }
+    delete: { tags: [Agents], summary: Delete a file or folder (the starter folders cannot be deleted), responses: { '204': { description: Deleted } } }
+  /v1/agents/{id}/files/mkdir:
+    parameters: [{ $ref: '#/components/parameters/Id' }]
+    post: { tags: [Agents], summary: "Create a folder. Body {path}", responses: { '201': { description: Entry } } }
+  /v1/agents/{id}/files/move:
+    parameters: [{ $ref: '#/components/parameters/Id' }]
+    post: { tags: [Agents], summary: "Move or rename a file or folder. Body {from, to}", responses: { '200': { description: Entry } } }
+  /v1/agents/{id}/files/zip:
+    parameters: [{ $ref: '#/components/parameters/Id' }]
+    get: { tags: [Agents], summary: "Download a folder (or the whole agent) as a .zip", parameters: [{ name: path, in: query, schema: { type: string } }], responses: { '200': { description: Zip } } }
   /v1/assistants:
     get: { tags: [Assistants], summary: Your assistants (characters with their own persona and private memory), responses: { '200': { description: Assistants, content: { application/json: { schema: { type: object, properties: { assistants: { type: array, items: { $ref: '#/components/schemas/Assistant' } } } } } } } } }
     post:
@@ -445,10 +473,10 @@ components:
       properties: { name: { type: string }, rules: { type: string, description: Rules the assistant always follows (like a soul.md), always sent at the start of every chat }, persona: { type: string, description: Personality - who they are and how they talk }, appearance: { type: string }, read_main_memory: { type: boolean, description: Also read your main memory (default true); it only ever writes to its own } }
     Agent:
       type: object
-      properties: { id: { type: string }, name: { type: string }, description: { type: string, nullable: true }, persona: { type: string, nullable: true }, tier: { type: string, nullable: true }, model_id: { type: string, nullable: true }, tools: { type: array, items: { type: string } }, hermes_profile: { type: string, description: 'Hidden from the UI; defaults to <user>--<agent>. The profile must exist in Hermes.' }, has_api_key: { type: boolean }, enabled: { type: boolean }, created_at: { type: string }, updated_at: { type: string } }
+      properties: { id: { type: string }, kind: { type: string, enum: [native, hermes], description: 'native = a Hecate agent with a folder on the gateway' }, name: { type: string }, description: { type: string, nullable: true }, persona: { type: string, nullable: true }, tier: { type: string, nullable: true }, model_id: { type: string, nullable: true }, tools: { type: array, items: { type: string } }, hermes_profile: { type: string, description: 'Hidden from the UI; defaults to <user>--<agent>. The profile must exist in Hermes.' }, has_api_key: { type: boolean }, enabled: { type: boolean }, created_at: { type: string }, updated_at: { type: string } }
     AgentInput:
       type: object
-      properties: { name: { type: string }, description: { type: string }, persona: { type: string }, tier: { $ref: '#/components/schemas/Tier' }, model_id: { type: string }, tools: { type: array, items: { type: string } }, hermes_profile: { type: string }, hermes_api_key: { type: string }, enabled: { type: boolean } }
+      properties: { kind: { type: string, enum: [native, hermes] }, name: { type: string }, description: { type: string }, persona: { type: string }, tier: { $ref: '#/components/schemas/Tier' }, model_id: { type: string }, tools: { type: array, items: { type: string } }, hermes_profile: { type: string }, hermes_api_key: { type: string }, enabled: { type: boolean } }
     Memory:
       type: object
       properties: { id: { type: string }, text: { type: string }, source: { type: string, enum: [manual, auto] }, chat_id: { type: string, nullable: true }, created_at: { type: string }, updated_at: { type: string } }
