@@ -2,7 +2,7 @@ import { SEARCH_GUIDE } from './search.js';
 import { IMAGE_GUIDE, IMAGE_FORCE, wantsImage, stripToolJunk } from './images.js';
 import { err, newId, now, iso, parseJson, log, truncate, sleep } from './util.js';
 import { streamChat, chatOnce, UpstreamError, CancelledError } from './llm.js';
-import { writeImagePrompt } from './imageprompts.js';
+import { writeImagePrompt, ensureStyle } from './imageprompts.js';
 
 export const EVENT_TYPES = [
   'run.started', 'model.selected', 'model.fallback', 'attachment.processing', 'thinking.delta', 'thinking.done',
@@ -353,12 +353,14 @@ export class RunManager {
       const recent = this.db.all("SELECT role, text FROM messages WHERE chat_id = ? AND status = 'complete' AND text != '' ORDER BY seq DESC LIMIT 6", entry.chat.id).reverse();
       try {
         const out = await writeImagePrompt({ ask, guide: this.images.promptGuide, skills, forcedSkillId: asst?.image_skill_id ?? null,
-          intent: idea, appearance, recent, drawn: entry.drawnNote ?? '' });
+          intent: idea, appearance, recent, drawn: entry.drawnNote ?? '', required: String(this.images.settings.get('image_style') || '') });
         if (out) { final = out.prompt; usedSkills = out.skills; }
       } catch (e) { if (entry.abort.signal.aborted) throw e; log.info(`image prompt writer failed: ${e.message}`); }
     }
     try {
-      await this.images.generate(final, { user: entry.user, messageId: entry.run.message_id, signal: entry.abort.signal });
+      // The owner's always-add text is worked in by the writer; anything it left out is added here so it is never missing.
+      final = ensureStyle(final, String(this.images.settings.get('image_style') || ''));
+      await this.images.generate(final, { user: entry.user, messageId: entry.run.message_id, signal: entry.abort.signal, styleHandled: true });
       (entry.imagePrompts ??= []).push(final);
       this.#emit(entry, 'tool.completed', { tool_name: 'generate_image', preview: truncate(final, 200), prompt: final, skills: usedSkills });
       return { ok: true };

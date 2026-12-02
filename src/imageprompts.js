@@ -111,7 +111,15 @@ const clean = (text) => String(text ?? '')
  * Writes the final image prompt. `ask(messages, { maxTokens, temperature })` runs one short request on the chat model.
  * Returns { prompt, skills: [names used] } or null if it could not (the caller then uses the original text).
  */
-export async function writeImagePrompt({ ask, guide, skills = [], forcedSkillId = null, intent, appearance = '', recent = [], drawn = '' }) {
+/** Makes sure every comma-separated part of the always-add text is in the prompt; missing parts are appended. */
+export function ensureStyle(prompt, style) {
+  const parts = String(style ?? '').split(',').map((p) => p.trim()).filter(Boolean);
+  const low = prompt.toLowerCase();
+  const missing = parts.filter((p) => !low.includes(p.toLowerCase()));
+  return missing.length ? `${prompt.replace(/[\s,.]+$/, '')}, ${missing.join(', ')}` : prompt;
+}
+
+export async function writeImagePrompt({ ask, guide, skills = [], forcedSkillId = null, intent, appearance = '', recent = [], drawn = '', required = '' }) {
   const usable = skills.filter((s) => s.enabled && String(s.body ?? '').trim());
   let chosen = [];
   if (forcedSkillId) {
@@ -135,6 +143,7 @@ export async function writeImagePrompt({ ask, guide, skills = [], forcedSkillId 
     recent.length ? `Recent conversation (for context only; do not continue it):\n${recent.map((m) => `${m.role}: ${truncate(m.text, 500)}`).join('\n')}` : '',
     `What the picture should show:\n${truncate(intent, 2000)}`,
     appearance.trim() ? `The person in the picture looks like this. Keep these fixed details exactly:\n${truncate(appearance.replace(/\s+/g, ' '), 1500)}` : '',
+    required.trim() ? `Always include these requirements in the prompt, worked in naturally (keep their key words):\n${truncate(required.trim(), 1000)}` : '',
     drawn ? `${drawn}` : '',
     'Write the image prompt now.',
   ].filter(Boolean).join('\n\n');

@@ -179,6 +179,10 @@ test('the prompt writer rewrites the idea using the guide, the assistant\'s look
   assert.match(llm.state.writerSeen.system, /Front camera selfie|Mirror selfie|Selfie in bed|Gym/);
   assert.match(llm.state.writerSeen.user, /5 foot tall, blonde hair/);
   assert.match(llm.state.writerSeen.user, /black suit/);
+  // the always-add text from settings is shown to the writer and is guaranteed to be in what is drawn
+  assert.match(llm.state.writerSeen.user, /bright, well lit/);
+  assert.match(sent.prompt, /bright/);
+  assert.match(sent.prompt, /well lit/);
 
   // pick one skill for this assistant: the writer then gets exactly that one
   const mirror = starter.json.skills.find((s) => s.name === 'Mirror selfie');

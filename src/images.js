@@ -3,7 +3,7 @@
 // The model gets a generate_image tool; finished pictures are saved as attachments of the reply.
 import crypto from 'node:crypto';
 import { err, log } from './util.js';
-import { DEFAULT_PROMPT_GUIDE } from './imageprompts.js';
+import { DEFAULT_PROMPT_GUIDE, ensureStyle } from './imageprompts.js';
 
 export const IMAGE_GUIDE = `
 
@@ -170,12 +170,12 @@ export class Images {
     return url;
   }
   /** Draws one picture and stores it as an attachment of the reply (messageId). */
-  async generate(prompt, { user, messageId, signal }) {
+  async generate(prompt, { user, messageId, signal, styleHandled = false }) {
     prompt = String(prompt ?? '').trim().slice(0, 4000);
     if (!prompt) throw err(400, 'invalid_request', 'Empty image prompt');
     if (!this.url) throw err(400, 'image_not_configured', 'Image generation is not set up');
     const style = String(this.settings.get('image_style') || '').trim();
-    if (style) prompt = `${prompt}, ${style}`;
+    if (style && !styleHandled) prompt = ensureStyle(prompt, style);
     const timeout = AbortSignal.timeout(900000);
     const sig = signal ? AbortSignal.any([signal, timeout]) : timeout;
     const buf = this.provider === 'comfyui' ? await this.#comfy(prompt, sig, signal) : await this.#drawThings(prompt, sig, signal);
