@@ -89,7 +89,10 @@ export async function startFakeLLM(opts = {}) {
       const text = flat(last.content);
       const system = flat(b.messages[0]?.content);
       let reply; let slow = false;
-      if (text.includes('Reply with ONLY a JSON object: {"prompt"')) reply = '{"prompt": "a mountain at sunrise, bright daylight", "includes_self": false}';
+      if (system.includes('You pick which photo-style skills')) reply = '{"skills": [1]}';
+      else if (system.includes('IMAGE PROMPT WRITER') && state.writerFail) reply = 'ok';
+      else if (system.includes('IMAGE PROMPT WRITER')) { state.writerSeen = { system, user: text }; reply = 'A candid photo of a person standing in a cluttered kitchen at dusk, warm lamp light from the left, shot on a phone camera, natural skin texture.'; }
+      else if (text.includes('Reply with ONLY a JSON object: {"prompt"')) reply = '{"prompt": "a mountain at sunrise, bright daylight", "includes_self": false}';
       else if (system.includes('private long-term memory')) reply = '["Owen has a dog named Rex"]';
       else if (system.includes('long-term memory about the user')) reply = '["Owen likes testing gateways"]';
       else if (system.includes('Write a title')) reply = '"Gateway Test Chat."';

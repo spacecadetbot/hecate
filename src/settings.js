@@ -49,6 +49,8 @@ export class Settings {
       image_steps: 0,             // 0 = whatever Draw Things uses by default
       image_negative: '',
       image_style: '',            // added to the end of every image prompt
+      image_prompt_writer: true,  // a short extra request writes the final picture prompt (see imageprompts.js)
+      image_prompt_guide: '',     // empty = the built-in Flux2 guide
     };
   }
   get(key) {

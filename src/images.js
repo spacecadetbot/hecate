@@ -3,6 +3,7 @@
 // The model gets a generate_image tool; finished pictures are saved as attachments of the reply.
 import crypto from 'node:crypto';
 import { err, log } from './util.js';
+import { DEFAULT_PROMPT_GUIDE } from './imageprompts.js';
 
 export const IMAGE_GUIDE = `
 
@@ -108,6 +109,8 @@ export class Images {
   get provider() { return this.settings.get('image_provider') === 'comfyui' ? 'comfyui' : 'drawthings'; }
   get urlKey() { return this.provider === 'comfyui' ? 'image_comfy_url' : 'image_url'; }
   get url() { return String(this.settings.get(this.urlKey) || '').replace(/\/+$/, ''); }
+  get writerEnabled() { return this.settings.get('image_prompt_writer') !== false; }
+  get promptGuide() { return String(this.settings.get('image_prompt_guide') || '').trim() || DEFAULT_PROMPT_GUIDE; }
   get workflowSet() { return Boolean(this.settings.get('image_comfy_workflow')); }
   get available() { return Boolean(this.settings.get('image_enabled') && this.url && (this.provider !== 'comfyui' || this.workflowSet)); }
   status() {
@@ -122,6 +125,9 @@ export class Images {
       steps: this.settings.get('image_steps'),
       negative_prompt: this.settings.get('image_negative'),
       style: this.settings.get('image_style'),
+      prompt_writer: this.writerEnabled,
+      prompt_guide: String(this.settings.get('image_prompt_guide') || ''),
+      default_prompt_guide: DEFAULT_PROMPT_GUIDE,
     };
   }
   #workflowInfo() {

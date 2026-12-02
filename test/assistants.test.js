@@ -76,6 +76,7 @@ test('what an assistant learns goes into its own memory', async () => {
 });
 
 test('a picture of the assistant uses its appearance; other pictures do not', async () => {
+  await ctx.api('PUT', '/v1/admin/image', { token: owner.token, body: { prompt_writer: false } });
   const a = (await ctx.api('POST', '/v1/assistants', { token: owner.token, body: { name: 'Mia', persona: 'Chatty.', appearance: '5 foot tall, blonde hair' } })).json;
   const chat = (await ctx.api('POST', '/v1/chats', { token: owner.token, body: { assistant_id: a.id } })).json;
   await sse(ctx, `/v1/chats/${chat.id}/messages`, { token: owner.token, method: 'POST', body: { text: 'DRAWSELF please', stream: true } });

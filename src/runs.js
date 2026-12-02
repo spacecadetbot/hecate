@@ -2,6 +2,7 @@ import { SEARCH_GUIDE } from './search.js';
 import { IMAGE_GUIDE, IMAGE_FORCE, wantsImage, stripToolJunk } from './images.js';
 import { err, newId, now, iso, parseJson, log, truncate, sleep } from './util.js';
 import { streamChat, chatOnce, UpstreamError, CancelledError } from './llm.js';
+import { writeImagePrompt } from './imageprompts.js';
 
 export const EVENT_TYPES = [
   'run.started', 'model.selected', 'model.fallback', 'attachment.processing', 'thinking.delta', 'thinking.done',
@@ -332,15 +333,34 @@ export class RunManager {
     entry.drawnNote = drawnEarlier.length ? `Pictures already drawn earlier in this chat and shown to the user (newest first). Keep the look consistent when drawing again, but never repeat or quote these in a reply:\n${drawnEarlier.slice(0, 4).map((p) => `- ${p}`).join('\n')}` : '';
     return [{ role: 'system', content: system }, ...merged, current];
   }
-  /** Draws one picture for this reply. Adds the assistant's saved appearance when the picture shows the assistant. */
+  /**
+   * Draws one picture for this reply. When the prompt writer is on, a short separate request turns the chat model's idea into a
+   * proper image prompt using the guide, the assistant's photo skills and its saved appearance. If that fails, the idea is used as it is.
+   */
   async #drawImage(entry, prompt, includesSelf) {
-    const asst = entry.chat.assistant_id && includesSelf ? this.db.get('SELECT name, appearance FROM assistants WHERE id = ?', entry.chat.assistant_id) : null;
-    if (asst?.appearance.trim()) prompt = `${asst.appearance.trim().replace(/\s+/g, ' ')}. ${prompt}`;
-    this.#emit(entry, 'tool.started', { tool_name: 'generate_image', preview: truncate(prompt, 200) });
+    const asst = entry.chat.assistant_id ? this.db.get('SELECT id, name, appearance, image_skill_id FROM assistants WHERE id = ?', entry.chat.assistant_id) : null;
+    const appearance = asst && includesSelf ? String(asst.appearance ?? '').trim().replace(/\s+/g, ' ') : '';
+    const idea = prompt;
+    this.#emit(entry, 'tool.started', { tool_name: 'generate_image', preview: truncate(idea, 200) });
+    let final = appearance ? `${appearance}. ${idea}` : idea;
+    let usedSkills = [];
+    if (this.images.writerEnabled && entry.used) {
+      const c = entry.used;
+      const ask = (messages, { maxTokens = 500, temperature = 0.5 } = {}) => chatOnce({ baseUrl: c.server.base_url, headers: c.server.headers, signal: entry.abort.signal,
+        firstTokenTimeoutMs: this.config.firstTokenTimeoutMs, idleTimeoutMs: this.config.idleTimeoutMs,
+        body: { model: c.model.upstream_id, temperature, max_tokens: maxTokens, messages } });
+      const skills = asst ? this.db.all('SELECT id, name, description, body, enabled FROM image_skills WHERE assistant_id = ? ORDER BY name COLLATE NOCASE', asst.id) : [];
+      const recent = this.db.all("SELECT role, text FROM messages WHERE chat_id = ? AND status = 'complete' AND text != '' ORDER BY seq DESC LIMIT 6", entry.chat.id).reverse();
+      try {
+        const out = await writeImagePrompt({ ask, guide: this.images.promptGuide, skills, forcedSkillId: asst?.image_skill_id ?? null,
+          intent: idea, appearance, recent, drawn: entry.drawnNote ?? '' });
+        if (out) { final = out.prompt; usedSkills = out.skills; }
+      } catch (e) { if (entry.abort.signal.aborted) throw e; log.info(`image prompt writer failed: ${e.message}`); }
+    }
     try {
-      await this.images.generate(prompt, { user: entry.user, messageId: entry.run.message_id, signal: entry.abort.signal });
-      (entry.imagePrompts ??= []).push(prompt);
-      this.#emit(entry, 'tool.completed', { tool_name: 'generate_image', preview: truncate(prompt, 200) });
+      await this.images.generate(final, { user: entry.user, messageId: entry.run.message_id, signal: entry.abort.signal });
+      (entry.imagePrompts ??= []).push(final);
+      this.#emit(entry, 'tool.completed', { tool_name: 'generate_image', preview: truncate(final, 200), prompt: final, skills: usedSkills });
       return { ok: true };
     } catch (e) {
       if (entry.abort.signal.aborted) throw e;
@@ -348,11 +368,6 @@ export class RunManager {
       return { ok: false, error: e.message };
     }
   }
-
-  /**
-   * The person clearly asked for a picture: ask the model for just the image prompt (no tools needed), then draw it.
-   * Returns {ok} / {ok:false, error}, or null when no prompt could be written (the normal tool route then takes over).
-   */
   async #drawDirect(entry, c, messages) {
     const assistant = Boolean(entry.chat.assistant_id);
     const ask = [

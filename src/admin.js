@@ -1,4 +1,5 @@
 import crypto from 'node:crypto';
+import { DEFAULT_PROMPT_GUIDE } from './imageprompts.js';
 import fs from 'node:fs';
 import { err, newId, now, iso, sha256hex, randomToken } from './util.js';
 import { hermesInstalledLocally, enableLocalHermesApi } from './hermes_local.js';
@@ -182,6 +183,8 @@ export function registerAdmin(r, app) {
     if (steps !== undefined) settings.set('image_steps', steps);
     if (typeof b.negative_prompt === 'string') settings.set('image_negative', b.negative_prompt.slice(0, 2000));
     if (typeof b.style === 'string') settings.set('image_style', b.style.slice(0, 1000));
+    if (typeof b.prompt_writer === 'boolean') settings.set('image_prompt_writer', b.prompt_writer);
+    if (typeof b.prompt_guide === 'string') settings.set('image_prompt_guide', b.prompt_guide.trim() === DEFAULT_PROMPT_GUIDE.trim() ? '' : b.prompt_guide.slice(0, 12000));
     return { ...images.status(), message };
   }, A);
   // What the app's first-time setup needs to know.

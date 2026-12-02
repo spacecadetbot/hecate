@@ -23,7 +23,7 @@ test('image generation starts off and needs an address that answers', async () =
   const bad = await ctx.api('PUT', '/v1/admin/image', { token: owner.token, body: { url: 'http://127.0.0.1:1' } });
   assert.equal(bad.status, 502);
   assert.equal(bad.json.error.code, 'image_unreachable');
-  const ok = await ctx.api('PUT', '/v1/admin/image', { token: owner.token, body: { url: dt.url + '/', enabled: true, width: 768, height: 512, steps: 8, negative_prompt: 'blurry', style: 'bright, well lit' } });
+  const ok = await ctx.api('PUT', '/v1/admin/image', { token: owner.token, body: { url: dt.url + '/', enabled: true, width: 768, height: 512, steps: 8, negative_prompt: 'blurry', style: 'bright, well lit', prompt_writer: false } });
   assert.equal(ok.status, 200);
   assert.equal(ok.json.url, dt.url);
   assert.equal(ok.json.width, 768);
@@ -153,4 +153,61 @@ test('tool-call leftovers are removed from replies', () => {
   const leaked = 'Here\'s the photo of me!\n```json\n{"action": "generate_image", "action_input": {"prompt": "a woman"}}\n```\n{"prompt": "blonde woman, 5 foot"}\nimage_001.png\nHope you like it.';
   assert.equal(stripToolJunk(leaked), "Here's the photo of me!\nHope you like it.");
   assert.equal(stripToolJunk('Just a normal reply.'), 'Just a normal reply.');
+});
+
+test('the prompt writer rewrites the idea using the guide, the assistant\'s look and its photo skills', async () => {
+  const a = (await ctx.api('POST', '/v1/assistants', { token: owner.token, body: { name: 'Mia', persona: 'Chatty.', appearance: '5 foot tall, blonde hair' } })).json;
+  // starter skills, upload of a markdown file, edit, and a missing name
+  const starter = await ctx.api('POST', `/v1/assistants/${a.id}/skills/starter`, { token: owner.token });
+  assert.equal(starter.json.skills.length, 3);
+  assert.equal((await ctx.api('POST', `/v1/assistants/${a.id}/skills/starter`, { token: owner.token })).json.skills.length, 3);
+  const up = await ctx.api('POST', `/v1/assistants/${a.id}/skills`, { token: owner.token, body: { filename: 'gym-photo.md', markdown: '---\ndescription: Gym mirror pics\n---\n# Gym\nBright gym lights.' } });
+  assert.equal(up.status, 201);
+  assert.equal(up.json.name, 'gym-photo');
+  assert.equal(up.json.description, 'Gym mirror pics');
+  assert.match(up.json.body, /Bright gym lights/);
+  assert.equal((await ctx.api('POST', `/v1/assistants/${a.id}/skills`, { token: owner.token, body: { body: 'x' } })).status, 400);
+  assert.equal((await ctx.api('PATCH', `/v1/assistants/${a.id}/skills/${up.json.id}`, { token: owner.token, body: { description: 'Gym pics' } })).json.description, 'Gym pics');
+
+  await ctx.api('PUT', '/v1/admin/image', { token: owner.token, body: { provider: 'drawthings' } });
+  await ctx.api('PUT', '/v1/admin/image', { token: owner.token, body: { url: dt.url, enabled: true, prompt_writer: true } });
+  const chat = (await ctx.api('POST', '/v1/chats', { token: owner.token, body: { assistant_id: a.id } })).json;
+  await sse(ctx, `/v1/chats/${chat.id}/messages`, { token: owner.token, method: 'POST', body: { text: 'DRAWSELF please', stream: true } });
+  const sent = dt.state.requests.at(-1);
+  assert.match(sent.prompt, /^A candid photo of a person standing in a cluttered kitchen/);
+  assert.match(llm.state.writerSeen.system, /FLUX\.2/);
+  assert.match(llm.state.writerSeen.system, /Front camera selfie|Mirror selfie|Selfie in bed|Gym/);
+  assert.match(llm.state.writerSeen.user, /5 foot tall, blonde hair/);
+  assert.match(llm.state.writerSeen.user, /black suit/);
+
+  // pick one skill for this assistant: the writer then gets exactly that one
+  const mirror = starter.json.skills.find((s) => s.name === 'Mirror selfie');
+  assert.equal((await ctx.api('PATCH', `/v1/assistants/${a.id}`, { token: owner.token, body: { image_skill_id: mirror.id } })).json.image_skill_id, mirror.id);
+  await sse(ctx, `/v1/chats/${chat.id}/messages`, { token: owner.token, method: 'POST', body: { text: 'DRAWSELF again', stream: true } });
+  assert.match(llm.state.writerSeen.system, /Mirror selfie \(rear camera\)/);
+  assert.doesNotMatch(llm.state.writerSeen.system, /Selfie in bed/);
+  assert.equal((await ctx.api('PATCH', `/v1/assistants/${a.id}`, { token: owner.token, body: { image_skill_id: 'skl_nope' } })).status, 400);
+  // deleting the chosen skill clears the choice; nobody else can read the skills
+  assert.equal((await ctx.api('DELETE', `/v1/assistants/${a.id}/skills/${mirror.id}`, { token: owner.token })).status, 204);
+  assert.equal((await ctx.api('GET', `/v1/assistants/${a.id}`, { token: owner.token })).json.image_skill_id, null);
+  const inv = await ctx.api('POST', '/v1/admin/invites', { token: owner.token, body: { note: 'sam' } });
+  const other = await login(ctx, 'someone', inv.json.code);
+  assert.equal((await ctx.api('GET', `/v1/assistants/${a.id}/skills`, { token: other.token })).status, 404);
+
+  // the guide can be changed, and an unchanged copy of the default is stored as "built in"
+  const st = (await ctx.api('GET', '/v1/admin/image', { token: owner.token })).json;
+  assert.match(st.default_prompt_guide, /FLUX\.2/);
+  await ctx.api('PUT', '/v1/admin/image', { token: owner.token, body: { prompt_guide: 'Write in French.' } });
+  await sse(ctx, `/v1/chats/${chat.id}/messages`, { token: owner.token, method: 'POST', body: { text: 'DRAWME a car', stream: true } });
+  assert.match(llm.state.writerSeen.system, /Write in French\./);
+  assert.equal((await ctx.api('PUT', '/v1/admin/image', { token: owner.token, body: { prompt_guide: st.default_prompt_guide } })).json.prompt_guide, '');
+});
+
+test('if the prompt writer fails, the original idea is drawn', async () => {
+  await ctx.api('PUT', '/v1/admin/image', { token: owner.token, body: { prompt_writer: true } });
+  const chat = (await ctx.api('POST', '/v1/chats', { token: owner.token, body: {} })).json;
+  llm.state.writerFail = true;
+  await sse(ctx, `/v1/chats/${chat.id}/messages`, { token: owner.token, method: 'POST', body: { text: 'DRAWME a car', stream: true } });
+  llm.state.writerFail = false;
+  assert.match(dt.state.requests.at(-1).prompt, /a red lexus at night/);
 });
