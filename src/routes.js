@@ -136,6 +136,7 @@ export function registerRoutes(r, app) {
     db.run('UPDATE users SET imagegen_rules = ? WHERE id = ?', rules, c.user.id);
     return { rules, default_rules: DEFAULT_PROMPT_GUIDE };
   });
+  r.post('/v1/imagegen/enhance', async (c) => runs.enhanceImagePrompt(c.user, { text: c.body.text, tier: c.body.tier && TIERS.includes(c.body.tier) ? c.body.tier : undefined }));
   r.get('/v1/chats/:id', (c) => chatPub(getChat(c.params.id, c.user)));
   r.patch('/v1/chats/:id', (c) => {
     const chat = getChat(c.params.id, c.user); const b = c.body;

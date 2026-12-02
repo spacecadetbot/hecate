@@ -75,6 +75,12 @@ paths:
       summary: Save the Image Gen writing rules (empty = built-in)
       requestBody: { content: { application/json: { schema: { type: object, properties: { rules: { type: string, maxLength: 20000 } } } } } }
       responses: { '200': { description: Saved } }
+  /v1/imagegen/enhance:
+    post:
+      tags: [Chats]
+      summary: Rewrite typed text into a better image prompt using the Image Gen rules (nothing is drawn)
+      requestBody: { content: { application/json: { schema: { type: object, required: [text], properties: { text: { type: string }, tier: { type: string, enum: [fast, smart] } } } } } }
+      responses: { '200': { description: 'The rewritten prompt' } }
   /v1/me:
     get: { tags: [Auth], summary: Current user, responses: { '200': { description: User, content: { application/json: { schema: { $ref: '#/components/schemas/User' } } } } } }
     patch:

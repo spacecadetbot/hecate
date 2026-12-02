@@ -404,36 +404,14 @@ export class RunManager {
     return (a, status, detail) => this.#emit(entry, 'attachment.processing', { attachment_id: a.id, filename: a.filename, kind: a.kind, status, detail });
   }
 
-  // ---------- Image Gen: text in, one picture out, no text reply ----------
+  // ---------- Image Gen: the text you send is drawn as written. No model is involved. ----------
   async #runImageGen(entry) {
-    const { run, chat, params, user } = entry;
+    const { run, user } = entry;
     if (!this.images.url) throw new RunError('image_not_configured', 'Image generation is not set up. Add ComfyUI in Settings first.');
     const userMsg = this.db.get('SELECT * FROM messages WHERE id = ?', run.user_message_id);
-    const request = String(userMsg.text ?? '').trim();
-    if (!request) throw new RunError('invalid_request', 'Say what picture you want.');
-    const prefs = parseJson(chat.model_prefs, {});
-    const cands = this.registry.pick({ tier: params.tier ?? prefs.tier ?? 'fast', thinkHarder: false, needs: {}, modelId: params.model_id ?? prefs.model_id });
-    const rules = String(this.db.get('SELECT imagegen_rules FROM users WHERE id = ?', user.id)?.imagegen_rules ?? '').trim() || DEFAULT_PROMPT_GUIDE;
-    // Earlier prompts in this chat let "make it darker" or "same but outdoors" work.
-    const earlier = this.db.all("SELECT usage FROM messages WHERE chat_id = ? AND role = 'assistant' AND status = 'complete' AND usage IS NOT NULL ORDER BY seq DESC LIMIT 3", chat.id)
-      .flatMap((m) => parseJson(m.usage, {}).images ?? []).slice(0, 3);
-    let prompt = '';
-    for (let i = 0; i < Math.min(cands.length, 2) && !prompt; i++) {
-      const c = cands[i];
-      entry.modelName = c.model.display_name; entry.modelId = c.model.id; entry.used = c;
-      this.#emit(entry, 'model.selected', { model_id: c.model.id, name: c.model.display_name, server: c.server.name, tier: c.model.tier });
-      const system = `IMAGE PROMPT WRITER\n\n${rules}\n\nYou only write the prompt. Reply with ONLY the final image prompt as plain text: no preface, no quotes, no markdown, no questions, no explanation.`;
-      const user1 = earlier.length
-        ? `Prompts already used in this chat (newest first):\n${earlier.map((p) => `- ${p}`).join('\n')}\n\nNew request (if it refers to an earlier picture, change that prompt accordingly; otherwise start fresh):\n${request}`
-        : request;
-      try {
-        const out = await chatOnce({ baseUrl: c.server.base_url, headers: c.server.headers, signal: entry.abort.signal,
-          firstTokenTimeoutMs: this.config.firstTokenTimeoutMs, idleTimeoutMs: this.config.idleTimeoutMs,
-          body: { model: c.model.upstream_id, temperature: 0.6, max_tokens: 700, messages: [{ role: 'system', content: system }, { role: 'user', content: user1 }] } });
-        prompt = String(out ?? '').replace(/<think>[\s\S]*?<\/think>/gi, '').replace(/^```[a-z]*\s*|\s*```$/gi, '').replace(/^(image )?prompt:\s*/i, '').replace(/^["'\s]+|["'\s]+$/g, '').trim();
-      } catch (e) { if (entry.abort.signal.aborted) throw e; log.info(`imagegen writer failed: ${e.message}`); }
-    }
-    if (!prompt) prompt = request; // the picture still gets made from the person's own words
+    const prompt = String(userMsg.text ?? '').trim();
+    if (!prompt) throw new RunError('invalid_request', 'Write the image prompt first.');
+    entry.modelName = 'image';
     this.#emit(entry, 'tool.started', { tool_name: 'generate_image', preview: truncate(prompt, 200) });
     try {
       await this.images.generate(prompt, { user, messageId: run.message_id, signal: entry.abort.signal, plain: true });
@@ -444,6 +422,27 @@ export class RunManager {
     }
     (entry.imagePrompts ??= []).push(prompt);
     this.#emit(entry, 'tool.completed', { tool_name: 'generate_image', preview: truncate(prompt, 200), prompt, skills: [] });
+  }
+
+  /** The "Enhance" button: rewrite what the person typed into a better image prompt using their rules. Nothing is drawn. */
+  async enhanceImagePrompt(user, { text, tier, signal }) {
+    const idea = String(text ?? '').trim();
+    if (!idea) throw err(400, 'invalid_request', 'Type what you want first');
+    const cands = this.registry.pick({ tier: tier ?? 'fast', thinkHarder: false, needs: {} });
+    if (!cands.length) throw err(503, 'no_models', 'No model server is available. Add one in the admin settings and make sure it is running.');
+    const rules = String(this.db.get('SELECT imagegen_rules FROM users WHERE id = ?', user.id)?.imagegen_rules ?? '').trim() || DEFAULT_PROMPT_GUIDE;
+    const system = `IMAGE PROMPT WRITER\n\n${rules}\n\nYou rewrite the person's text into the final image prompt. Keep everything they asked for and do not add subjects, people or objects they did not mention; only add detail about how it looks. Reply with ONLY the prompt as plain text: no preface, no quotes, no markdown, no explanation.`;
+    let lastErr = null;
+    for (const c of cands.slice(0, 2)) {
+      try {
+        const out = await chatOnce({ baseUrl: c.server.base_url, headers: c.server.headers, signal,
+          firstTokenTimeoutMs: this.config.firstTokenTimeoutMs, idleTimeoutMs: this.config.idleTimeoutMs,
+          body: { model: c.model.upstream_id, temperature: 0.5, max_tokens: 900, messages: [{ role: 'system', content: system }, { role: 'user', content: idea }] } });
+        const prompt = String(out ?? '').replace(/<think>[\s\S]*?<\/think>/gi, '').replace(/^```[a-z]*\s*|\s*```$/gi, '').replace(/^(image )?prompt:\s*/i, '').replace(/^["'\s]+|["'\s]+$/g, '').trim();
+        if (prompt) return { prompt, model: c.model.display_name };
+      } catch (e) { lastErr = e; if (signal?.aborted) throw e; }
+    }
+    throw err(502, 'model_error', lastErr ? `The model could not rewrite the prompt (${truncate(lastErr.body || lastErr.message, 200)})` : 'The model returned nothing');
   }
 
   // ---------- normal chat ----------
