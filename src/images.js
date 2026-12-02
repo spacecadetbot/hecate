@@ -170,15 +170,15 @@ export class Images {
     return url;
   }
   /** Draws one picture and stores it as an attachment of the reply (messageId). */
-  async generate(prompt, { user, messageId, signal, styleHandled = false }) {
+  async generate(prompt, { user, messageId, signal, styleHandled = false, plain = false }) {
     prompt = String(prompt ?? '').trim().slice(0, 4000);
     if (!prompt) throw err(400, 'invalid_request', 'Empty image prompt');
     if (!this.url) throw err(400, 'image_not_configured', 'Image generation is not set up');
     const style = String(this.settings.get('image_style') || '').trim();
-    if (style && !styleHandled) prompt = ensureStyle(prompt, style);
+    if (style && !styleHandled && !plain) prompt = ensureStyle(prompt, style);
     const timeout = AbortSignal.timeout(900000);
     const sig = signal ? AbortSignal.any([signal, timeout]) : timeout;
-    const buf = this.provider === 'comfyui' ? await this.#comfy(prompt, sig, signal) : await this.#drawThings(prompt, sig, signal);
+    const buf = this.provider === 'comfyui' ? await this.#comfy(prompt, sig, signal, plain) : await this.#drawThings(prompt, sig, signal, plain);
     const kind = sniff(buf);
     if (!kind) throw err(502, 'image_failed', 'The image server returned something that is not an image');
     const a = this.media.saveBytes(user, buf, { filename: `Generated image ${Date.now().toString(36)}.${kind.ext}`, mime: kind.mime, messageId });
@@ -186,8 +186,8 @@ export class Images {
     return a;
   }
 
-  async #drawThings(prompt, sig, signal) {
-    const body = { prompt, negative_prompt: this.settings.get('image_negative') || '', seed: -1,
+  async #drawThings(prompt, sig, signal, plain = false) {
+    const body = { prompt, negative_prompt: plain ? '' : (this.settings.get('image_negative') || ''), seed: -1,
       width: this.settings.get('image_width'), height: this.settings.get('image_height') };
     const steps = Number(this.settings.get('image_steps'));
     if (steps > 0) body.steps = steps;
@@ -207,10 +207,10 @@ export class Images {
   }
 
   /** ComfyUI: queue the saved workflow with this prompt, wait for it, download the first picture. */
-  async #comfy(prompt, sig, signal) {
+  async #comfy(prompt, sig, signal, plain = false) {
     let wf;
     try { wf = JSON.parse(this.settings.get('image_comfy_workflow')); } catch { throw err(400, 'image_not_configured', 'No ComfyUI workflow is saved yet'); }
-    const filled = fillWorkflow(wf, prompt, String(this.settings.get('image_negative') || ''));
+    const filled = fillWorkflow(wf, prompt, plain ? '' : String(this.settings.get('image_negative') || ''));
     const call = async (path, init) => {
       try { return await fetch(`${this.url}${path}`, { ...init, signal: sig }); }
       catch (e) {

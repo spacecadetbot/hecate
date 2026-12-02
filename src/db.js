@@ -135,6 +135,11 @@ const MIGRATION_V10 = `
 ALTER TABLE assistants ADD COLUMN memory_every INTEGER NOT NULL DEFAULT 8;
 `;
 
+const MIGRATION_V12 = `
+ALTER TABLE chats ADD COLUMN kind TEXT NOT NULL DEFAULT 'chat';
+ALTER TABLE users ADD COLUMN imagegen_rules TEXT NOT NULL DEFAULT '';
+`;
+
 const MIGRATION_V11 = `
 CREATE TABLE image_skills (
   id TEXT PRIMARY KEY,
@@ -166,6 +171,7 @@ export function openDb(file) {
   if (v < 9) { db.exec('BEGIN'); db.exec(MIGRATION_V9); db.exec('PRAGMA user_version = 9'); db.exec('COMMIT'); }
   if (v < 10) { db.exec('BEGIN'); db.exec(MIGRATION_V10); db.exec('PRAGMA user_version = 10'); db.exec('COMMIT'); }
   if (v < 11) { db.exec('BEGIN'); db.exec(MIGRATION_V11); db.exec('PRAGMA user_version = 11'); db.exec('COMMIT'); }
+  if (v < 12) { db.exec('BEGIN'); db.exec(MIGRATION_V12); db.exec('PRAGMA user_version = 12'); db.exec('COMMIT'); }
 
   const cache = new Map();
   const st = (sql) => { let s = cache.get(sql); if (!s) { s = db.prepare(sql); cache.set(sql, s); } return s; };

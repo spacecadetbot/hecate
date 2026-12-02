@@ -2,7 +2,7 @@ import { SEARCH_GUIDE } from './search.js';
 import { IMAGE_GUIDE, IMAGE_FORCE, wantsImage, stripToolJunk } from './images.js';
 import { err, newId, now, iso, parseJson, log, truncate, sleep } from './util.js';
 import { streamChat, chatOnce, UpstreamError, CancelledError } from './llm.js';
-import { writeImagePrompt, ensureStyle } from './imageprompts.js';
+import { writeImagePrompt, ensureStyle, DEFAULT_PROMPT_GUIDE } from './imageprompts.js';
 
 export const EVENT_TYPES = [
   'run.started', 'model.selected', 'model.fallback', 'attachment.processing', 'thinking.delta', 'thinking.done',
@@ -251,7 +251,7 @@ export class RunManager {
     const { run, chat } = entry;
     this.#emit(entry, 'run.started', { chat_id: chat.id, message_id: run.message_id, user_message_id: run.user_message_id });
     try {
-      if (chat.agent_id) await this.#runAgent(entry); else await this.#runChat(entry);
+      if (chat.agent_id) await this.#runAgent(entry); else if (chat.kind === 'imagegen') await this.#runImageGen(entry); else await this.#runChat(entry);
       this.#finalize(entry, 'completed');
     } catch (e) {
       if (e.cancelled || entry.abort.signal.aborted) return this.#finalize(entry, 'cancelled');
@@ -402,6 +402,48 @@ export class RunManager {
   }
   #statusReporter(entry) {
     return (a, status, detail) => this.#emit(entry, 'attachment.processing', { attachment_id: a.id, filename: a.filename, kind: a.kind, status, detail });
+  }
+
+  // ---------- Image Gen: text in, one picture out, no text reply ----------
+  async #runImageGen(entry) {
+    const { run, chat, params, user } = entry;
+    if (!this.images.url) throw new RunError('image_not_configured', 'Image generation is not set up. Add ComfyUI in Settings first.');
+    const userMsg = this.db.get('SELECT * FROM messages WHERE id = ?', run.user_message_id);
+    const request = String(userMsg.text ?? '').trim();
+    if (!request) throw new RunError('invalid_request', 'Say what picture you want.');
+    const prefs = parseJson(chat.model_prefs, {});
+    const cands = this.registry.pick({ tier: params.tier ?? prefs.tier ?? 'fast', thinkHarder: false, needs: {}, modelId: params.model_id ?? prefs.model_id });
+    const rules = String(this.db.get('SELECT imagegen_rules FROM users WHERE id = ?', user.id)?.imagegen_rules ?? '').trim() || DEFAULT_PROMPT_GUIDE;
+    // Earlier prompts in this chat let "make it darker" or "same but outdoors" work.
+    const earlier = this.db.all("SELECT usage FROM messages WHERE chat_id = ? AND role = 'assistant' AND status = 'complete' AND usage IS NOT NULL ORDER BY seq DESC LIMIT 3", chat.id)
+      .flatMap((m) => parseJson(m.usage, {}).images ?? []).slice(0, 3);
+    let prompt = '';
+    for (let i = 0; i < Math.min(cands.length, 2) && !prompt; i++) {
+      const c = cands[i];
+      entry.modelName = c.model.display_name; entry.modelId = c.model.id; entry.used = c;
+      this.#emit(entry, 'model.selected', { model_id: c.model.id, name: c.model.display_name, server: c.server.name, tier: c.model.tier });
+      const system = `IMAGE PROMPT WRITER\n\n${rules}\n\nYou only write the prompt. Reply with ONLY the final image prompt as plain text: no preface, no quotes, no markdown, no questions, no explanation.`;
+      const user1 = earlier.length
+        ? `Prompts already used in this chat (newest first):\n${earlier.map((p) => `- ${p}`).join('\n')}\n\nNew request (if it refers to an earlier picture, change that prompt accordingly; otherwise start fresh):\n${request}`
+        : request;
+      try {
+        const out = await chatOnce({ baseUrl: c.server.base_url, headers: c.server.headers, signal: entry.abort.signal,
+          firstTokenTimeoutMs: this.config.firstTokenTimeoutMs, idleTimeoutMs: this.config.idleTimeoutMs,
+          body: { model: c.model.upstream_id, temperature: 0.6, max_tokens: 700, messages: [{ role: 'system', content: system }, { role: 'user', content: user1 }] } });
+        prompt = String(out ?? '').replace(/<think>[\s\S]*?<\/think>/gi, '').replace(/^```[a-z]*\s*|\s*```$/gi, '').replace(/^(image )?prompt:\s*/i, '').replace(/^["'\s]+|["'\s]+$/g, '').trim();
+      } catch (e) { if (entry.abort.signal.aborted) throw e; log.info(`imagegen writer failed: ${e.message}`); }
+    }
+    if (!prompt) prompt = request; // the picture still gets made from the person's own words
+    this.#emit(entry, 'tool.started', { tool_name: 'generate_image', preview: truncate(prompt, 200) });
+    try {
+      await this.images.generate(prompt, { user, messageId: run.message_id, signal: entry.abort.signal, plain: true });
+    } catch (e) {
+      if (entry.abort.signal.aborted) throw e;
+      this.#emit(entry, 'tool.failed', { tool_name: 'generate_image', preview: e.message });
+      throw new RunError(e.code ?? 'image_failed', e.message);
+    }
+    (entry.imagePrompts ??= []).push(prompt);
+    this.#emit(entry, 'tool.completed', { tool_name: 'generate_image', preview: truncate(prompt, 200), prompt, skills: [] });
   }
 
   // ---------- normal chat ----------

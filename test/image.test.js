@@ -51,7 +51,7 @@ test('the model can draw: the picture is saved on the reply', async () => {
   assert.ok(list.json.attachments.some((x) => x.id === a.id));
   // the model remembers what it drew on the next turn
   await sse(ctx, `/v1/chats/${c}/messages`, { token: owner.token, method: 'POST', body: { text: 'thanks', stream: true } });
-  const last = llm.state.requests.filter((b) => b.messages.some((m) => typeof m.content === 'string' && m.content.includes('thanks'))).at(-1);
+  const last = llm.state.requests.filter((b) => !String(b.messages[0]?.content).startsWith('Write a title') && b.messages.some((m) => typeof m.content === 'string' && m.content.includes('thanks'))).at(-1);
   assert.match(last.messages[0].content, /already drawn earlier[\s\S]*red lexus/);
 });
 
@@ -214,4 +214,46 @@ test('if the prompt writer fails, the original idea is drawn', async () => {
   await sse(ctx, `/v1/chats/${chat.id}/messages`, { token: owner.token, method: 'POST', body: { text: 'DRAWME a car', stream: true } });
   llm.state.writerFail = false;
   assert.match(dt.state.requests.at(-1).prompt, /a red lexus at night/);
+});
+
+test('Image Gen chats make one picture, with no text reply and without the settings extras', async () => {
+  await ctx.api('PUT', '/v1/admin/image', { token: owner.token, body: { style: 'bright, well lit', negative_prompt: 'blurry' } });
+  const rules = await ctx.api('GET', '/v1/imagegen/rules', { token: owner.token });
+  assert.equal(rules.json.rules, '');
+  assert.match(rules.json.default_rules, /FLUX\.2/);
+  assert.equal((await ctx.api('PUT', '/v1/imagegen/rules', { token: owner.token, body: { rules: 'Always paint in watercolor.' } })).json.rules, 'Always paint in watercolor.');
+
+  const chat = (await ctx.api('POST', '/v1/chats', { token: owner.token, body: { kind: 'imagegen' } })).json;
+  assert.equal(chat.kind, 'imagegen');
+  assert.equal((await ctx.api('POST', '/v1/chats', { token: owner.token, body: { kind: 'imagegen', assistant_id: 'ast_x' } })).status, 404);
+  const before = dt.state.requests.length;
+  const ev = await sse(ctx, `/v1/chats/${chat.id}/messages`, { token: owner.token, method: 'POST', body: { text: 'a corgi on a beach', stream: true } });
+  assert.ok(types(ev.events).includes('run.completed'));
+  assert.equal(dt.state.requests.length, before + 1);
+  const sent = dt.state.requests.at(-1);
+  assert.match(sent.prompt, /^A candid photo of a person/);
+  assert.doesNotMatch(sent.prompt, /well lit/);
+  assert.equal(sent.negative_prompt, '');
+  assert.match(llm.state.writerSeen.system, /Always paint in watercolor\./);
+  assert.equal(llm.state.writerSeen.user, 'a corgi on a beach');
+  const msgs = (await ctx.api('GET', `/v1/chats/${chat.id}/messages`, { token: owner.token })).json.messages;
+  const reply = msgs.at(-1);
+  assert.equal(reply.text, '');
+  assert.equal(reply.attachments.length, 1);
+  assert.equal(reply.usage.images.length, 1);
+
+  // follow-ups see the earlier prompt; the failing writer falls back to the person's own words
+  await sse(ctx, `/v1/chats/${chat.id}/messages`, { token: owner.token, method: 'POST', body: { text: 'same but at night', stream: true } });
+  assert.match(llm.state.writerSeen.user, /Prompts already used/);
+  llm.state.writerFail = true;
+  await sse(ctx, `/v1/chats/${chat.id}/messages`, { token: owner.token, method: 'POST', body: { text: 'a red lexus', stream: true } });
+  llm.state.writerFail = false;
+  assert.equal(dt.state.requests.at(-1).prompt, 'ok');
+
+  // they stay out of the normal chat list
+  const normal = (await ctx.api('GET', '/v1/chats', { token: owner.token })).json.chats;
+  assert.ok(!normal.some((c) => c.id === chat.id));
+  const only = (await ctx.api('GET', '/v1/chats?kind=imagegen', { token: owner.token })).json.chats;
+  assert.deepEqual(only.map((c) => c.id), [chat.id]);
+  await ctx.api('PUT', '/v1/imagegen/rules', { token: owner.token, body: { rules: '' } });
 });

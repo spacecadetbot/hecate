@@ -5,7 +5,7 @@ import { EVENT_TYPES, isTerminal } from './runs.js';
 import { TIERS } from './servers.js';
 import { MIME_BY_EXT } from './media.js';
 import { normalizeSettings, parseFrontmatter } from './agents.js';
-import { STARTER_SKILLS } from './imageprompts.js';
+import { STARTER_SKILLS, DEFAULT_PROMPT_GUIDE } from './imageprompts.js';
 import { makeZip } from './agentfs.js';
 
 const int = (v, d, min, max) => Math.min(max, Math.max(min, Number.isFinite(Number(v)) && v !== undefined && v !== '' ? Math.trunc(Number(v)) : d));
@@ -21,7 +21,7 @@ export function registerRoutes(r, app) {
   const chatPub = (c) => ({
     id: c.id, title: c.title, pinned: Boolean(c.pinned), agent_id: c.agent_id, assistant_id: c.assistant_id ?? null, model_prefs: parseJson(c.model_prefs, {}),
     use_memory: Boolean(c.use_memory), system_prompt: c.system_prompt, created_at: iso(c.created_at), updated_at: iso(c.updated_at),
-    active_run_id: runs.activeRunForChat(c.id),
+    active_run_id: runs.activeRunForChat(c.id), kind: c.kind ?? 'chat',
   });
   const getChat = (id, user) => {
     const c = db.get('SELECT * FROM chats WHERE id = ?', id);
@@ -107,8 +107,8 @@ export function registerRoutes(r, app) {
     const q = c.query.q ? `%${String(c.query.q).replace(/[\\%_]/g, '\\$&')}%` : null;
     const rows = db.all(
       `SELECT * FROM chats WHERE user_id = ? AND (? IS NULL OR agent_id = ?) AND (? IS NULL OR title LIKE ? ESCAPE '\\')
-       AND ((? IS NULL AND assistant_id IS NULL) OR assistant_id = ?)
-       ORDER BY pinned DESC, updated_at DESC LIMIT ? OFFSET ?`, c.user.id, c.query.agent_id ?? null, c.query.agent_id ?? null, q, q, c.query.assistant_id ?? null, c.query.assistant_id ?? null, limit + 1, offset);
+       AND ((? IS NULL AND assistant_id IS NULL) OR assistant_id = ?) AND kind = ?
+       ORDER BY pinned DESC, updated_at DESC LIMIT ? OFFSET ?`, c.user.id, c.query.agent_id ?? null, c.query.agent_id ?? null, q, q, c.query.assistant_id ?? null, c.query.assistant_id ?? null, c.query.kind === 'imagegen' ? 'imagegen' : 'chat', limit + 1, offset);
     return { chats: rows.slice(0, limit).map(chatPub), has_more: rows.length > limit };
   });
   r.post('/v1/chats', (c) => {
@@ -121,11 +121,20 @@ export function registerRoutes(r, app) {
       if (b.agent_id) throw err(400, 'invalid_request', 'A chat is either with an agent or with an assistant');
       if (!db.get('SELECT id FROM assistants WHERE id = ? AND user_id = ?', b.assistant_id, c.user.id)) throw err(404, 'not_found', 'Assistant not found');
     }
+    const kind = b.kind === 'imagegen' ? 'imagegen' : 'chat';
+    if (kind === 'imagegen' && (b.agent_id || b.assistant_id)) throw err(400, 'invalid_request', 'An image chat has no agent or assistant');
     const id = newId('cht');
-    db.run('INSERT INTO chats(id, user_id, title, agent_id, assistant_id, model_prefs, use_memory, system_prompt, hermes_session_id, created_at, updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?)',
-      id, c.user.id, b.title ? str(b.title, 'title') : 'New chat', b.agent_id ?? null, b.assistant_id ?? null, JSON.stringify(b.model_prefs ?? {}),
+    db.run('INSERT INTO chats(id, user_id, kind, title, agent_id, assistant_id, model_prefs, use_memory, system_prompt, hermes_session_id, created_at, updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)',
+      id, c.user.id, kind, b.title ? str(b.title, 'title') : 'New chat', b.agent_id ?? null, b.assistant_id ?? null, JSON.stringify(b.model_prefs ?? {}),
       b.use_memory === false ? 0 : 1, b.system_prompt ? str(b.system_prompt, 'system_prompt', 20000) : null, b.agent_id ? `hecate-${id}` : null, now(), now());
     return created(chatPub(db.get('SELECT * FROM chats WHERE id = ?', id)));
+  });
+  // Image Gen: the person's own writing rules for the picture-only chat (empty = built-in FLUX.2 guide).
+  r.get('/v1/imagegen/rules', (c) => ({ rules: String(db.get('SELECT imagegen_rules AS r FROM users WHERE id = ?', c.user.id)?.r ?? ''), default_rules: DEFAULT_PROMPT_GUIDE }));
+  r.put('/v1/imagegen/rules', (c) => {
+    const rules = c.body.rules === null || c.body.rules === undefined ? '' : str(c.body.rules, 'rules', 20000, { allowEmpty: true });
+    db.run('UPDATE users SET imagegen_rules = ? WHERE id = ?', rules, c.user.id);
+    return { rules, default_rules: DEFAULT_PROMPT_GUIDE };
   });
   r.get('/v1/chats/:id', (c) => chatPub(getChat(c.params.id, c.user)));
   r.patch('/v1/chats/:id', (c) => {
