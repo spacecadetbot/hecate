@@ -155,65 +155,69 @@ test('tool-call leftovers are removed from replies', () => {
   assert.equal(stripToolJunk('Just a normal reply.'), 'Just a normal reply.');
 });
 
-test('the prompt writer rewrites the idea using the guide, the assistant\'s look and its photo skills', async () => {
-  const a = (await ctx.api('POST', '/v1/assistants', { token: owner.token, body: { name: 'Mia', persona: 'Chatty.', appearance: '5 foot tall, blonde hair' } })).json;
-  // starter skills, upload of a markdown file, edit, and a missing name
-  const starter = await ctx.api('POST', `/v1/assistants/${a.id}/skills/starter`, { token: owner.token });
-  assert.equal(starter.json.skills.length, 3);
-  assert.equal((await ctx.api('POST', `/v1/assistants/${a.id}/skills/starter`, { token: owner.token })).json.skills.length, 3);
-  const up = await ctx.api('POST', `/v1/assistants/${a.id}/skills`, { token: owner.token, body: { filename: 'gym-photo.md', markdown: '---\ndescription: Gym mirror pics\n---\n# Gym\nBright gym lights.' } });
+test('the writer follows only the active image skill, using the conversation and the assistant\'s look', async () => {
+  await ctx.api('PUT', '/v1/admin/image', { token: owner.token, body: { provider: 'drawthings', url: dt.url, enabled: true, prompt_writer: true, style: '' } });
+  // library: built in skill first and active; upload a markdown skill; the built in one cannot be changed
+  const lib = (await ctx.api('GET', '/v1/admin/image/skills', { token: owner.token })).json;
+  assert.equal(lib.skills[0].id, 'builtin:flux2');
+  assert.equal(lib.active, 'builtin:flux2');
+  assert.equal((await ctx.api('PATCH', '/v1/admin/image/skills/builtin:flux2', { token: owner.token, body: { name: 'x' } })).status, 400);
+  assert.equal((await ctx.api('DELETE', '/v1/admin/image/skills/builtin:flux2', { token: owner.token })).status, 400);
+  assert.equal((await ctx.api('POST', '/v1/admin/image/skills', { token: owner.token, body: { body: 'x' } })).status, 400);
+  const up = await ctx.api('POST', '/v1/admin/image/skills', { token: owner.token, body: { filename: 'moss.md', markdown: '---\nname: MOSS-Image\n---\n# MOSS rules\nWrite one cohesive caption. State an age.' } });
   assert.equal(up.status, 201);
-  assert.equal(up.json.name, 'gym-photo');
-  assert.equal(up.json.description, 'Gym mirror pics');
-  assert.match(up.json.body, /Bright gym lights/);
-  assert.equal((await ctx.api('POST', `/v1/assistants/${a.id}/skills`, { token: owner.token, body: { body: 'x' } })).status, 400);
-  assert.equal((await ctx.api('PATCH', `/v1/assistants/${a.id}/skills/${up.json.id}`, { token: owner.token, body: { description: 'Gym pics' } })).json.description, 'Gym pics');
+  assert.equal(up.json.name, 'MOSS-Image');
+  assert.match(up.json.body, /MOSS rules/);
+  assert.equal((await ctx.api('PUT', '/v1/admin/image', { token: owner.token, body: { active_skill: 'ips_nope' } })).status, 400);
+  const st = await ctx.api('PUT', '/v1/admin/image', { token: owner.token, body: { active_skill: up.json.id } });
+  assert.equal(st.json.active_skill, up.json.id);
+  assert.equal(st.json.skills.length, 2);
 
-  await ctx.api('PUT', '/v1/admin/image', { token: owner.token, body: { provider: 'drawthings' } });
-  await ctx.api('PUT', '/v1/admin/image', { token: owner.token, body: { url: dt.url, enabled: true, prompt_writer: true } });
+  const a = (await ctx.api('POST', '/v1/assistants', { token: owner.token, body: { name: 'Zoe', persona: 'Chatty.', appearance: '25 year old woman, red hair' } })).json;
   const chat = (await ctx.api('POST', '/v1/chats', { token: owner.token, body: { assistant_id: a.id } })).json;
-  await sse(ctx, `/v1/chats/${chat.id}/messages`, { token: owner.token, method: 'POST', body: { text: 'DRAWSELF please', stream: true } });
-  const sent = dt.state.requests.at(-1);
-  assert.match(sent.prompt, /^A candid photo of a person standing in a cluttered kitchen/);
-  assert.match(llm.state.writerSeen.system, /FLUX\.2/);
-  assert.match(llm.state.writerSeen.system, /Front camera selfie|Mirror selfie|Selfie in bed|Gym/);
-  assert.match(llm.state.writerSeen.user, /5 foot tall, blonde hair/);
-  assert.match(llm.state.writerSeen.user, /black suit/);
-  // the always-add text from settings is shown to the writer and is guaranteed to be in what is drawn
-  assert.match(llm.state.writerSeen.user, /bright, well lit/);
-  assert.match(sent.prompt, /bright/);
-  assert.match(sent.prompt, /well lit/);
+  let n = dt.state.requests.length;
+  await sse(ctx, `/v1/chats/${chat.id}/messages`, { token: owner.token, method: 'POST', body: { text: 'im just hanging out in the park right now!', stream: true } });
+  assert.equal(dt.state.requests.length, n);
+  // "omg let me see!" is a picture request: one writer request with ONLY the active skill, the conversation and her look
+  await sse(ctx, `/v1/chats/${chat.id}/messages`, { token: owner.token, method: 'POST', body: { text: 'omg let me see!', stream: true } });
+  assert.equal(dt.state.requests.length, n + 1);
+  assert.match(dt.state.requests.at(-1).prompt, /^A candid photo of a person/);
+  const seen = llm.state.writerSeen;
+  assert.match(seen.system, /MOSS rules/);
+  assert.doesNotMatch(seen.system, /FLUX\.2/);
+  assert.match(seen.system, /ONLY the final image prompt/);
+  assert.match(seen.user, /hanging out in the park/);
+  assert.match(seen.user, /25 year old woman, red hair/);
+  assert.match(seen.user, /omg let me see!/);
 
-  // pick one skill for this assistant: the writer then gets exactly that one
-  const mirror = starter.json.skills.find((s) => s.name === 'Mirror selfie');
-  assert.equal((await ctx.api('PATCH', `/v1/assistants/${a.id}`, { token: owner.token, body: { image_skill_id: mirror.id } })).json.image_skill_id, mirror.id);
-  await sse(ctx, `/v1/chats/${chat.id}/messages`, { token: owner.token, method: 'POST', body: { text: 'DRAWSELF again', stream: true } });
-  assert.match(llm.state.writerSeen.system, /Mirror selfie \(rear camera\)/);
-  assert.doesNotMatch(llm.state.writerSeen.system, /Selfie in bed/);
-  assert.equal((await ctx.api('PATCH', `/v1/assistants/${a.id}`, { token: owner.token, body: { image_skill_id: 'skl_nope' } })).status, 400);
-  // deleting the chosen skill clears the choice; nobody else can read the skills
-  assert.equal((await ctx.api('DELETE', `/v1/assistants/${a.id}/skills/${mirror.id}`, { token: owner.token })).status, 204);
-  assert.equal((await ctx.api('GET', `/v1/assistants/${a.id}`, { token: owner.token })).json.image_skill_id, null);
+  // switching the active skill switches everything
+  await ctx.api('PUT', '/v1/admin/image', { token: owner.token, body: { active_skill: 'builtin:flux2' } });
+  await sse(ctx, `/v1/chats/${chat.id}/messages`, { token: owner.token, method: 'POST', body: { text: 'pic pls', stream: true } });
+  assert.match(llm.state.writerSeen.system, /FLUX\.2/);
+  assert.doesNotMatch(llm.state.writerSeen.system, /MOSS rules/);
+
+  // the model's own tool call also goes through the writer, with the model's idea included
+  await sse(ctx, `/v1/chats/${chat.id}/messages`, { token: owner.token, method: 'POST', body: { text: 'DRAWSELF please', stream: true } });
+  assert.match(llm.state.writerSeen.user, /black suit/);
+
+  // if the writer gives nothing usable a picture requested by the person is not drawn from their raw words
+  n = dt.state.requests.length;
+  llm.state.writerFail = true;
+  const failed = await sse(ctx, `/v1/chats/${chat.id}/messages`, { token: owner.token, method: 'POST', body: { text: 'let me see', stream: true } });
+  llm.state.writerFail = false;
+  assert.ok(types(failed.events).includes('tool.failed'));
+  assert.equal(dt.state.requests.length, n);
+
+  // a stronger model can write the prompts, and deleting the active skill falls back to the built in one
+  assert.equal((await ctx.api('PUT', '/v1/admin/image', { token: owner.token, body: { writer_tier: 'sideways' } })).status, 400);
+  assert.equal((await ctx.api('PUT', '/v1/admin/image', { token: owner.token, body: { writer_tier: 'smart' } })).json.writer_tier, 'smart');
+  await ctx.api('PUT', '/v1/admin/image', { token: owner.token, body: { writer_tier: 'chat', active_skill: up.json.id } });
+  assert.equal((await ctx.api('DELETE', `/v1/admin/image/skills/${up.json.id}`, { token: owner.token })).status, 204);
+  assert.equal((await ctx.api('GET', '/v1/admin/image/skills', { token: owner.token })).json.active, 'builtin:flux2');
+  // only the owner can manage them
   const inv = await ctx.api('POST', '/v1/admin/invites', { token: owner.token, body: { note: 'sam' } });
   const other = await login(ctx, 'someone', inv.json.code);
-  assert.equal((await ctx.api('GET', `/v1/assistants/${a.id}/skills`, { token: other.token })).status, 404);
-
-  // the guide can be changed, and an unchanged copy of the default is stored as "built in"
-  const st = (await ctx.api('GET', '/v1/admin/image', { token: owner.token })).json;
-  assert.match(st.default_prompt_guide, /FLUX\.2/);
-  await ctx.api('PUT', '/v1/admin/image', { token: owner.token, body: { prompt_guide: 'Write in French.' } });
-  await sse(ctx, `/v1/chats/${chat.id}/messages`, { token: owner.token, method: 'POST', body: { text: 'DRAWME a car', stream: true } });
-  assert.match(llm.state.writerSeen.system, /Write in French\./);
-  assert.equal((await ctx.api('PUT', '/v1/admin/image', { token: owner.token, body: { prompt_guide: st.default_prompt_guide } })).json.prompt_guide, '');
-});
-
-test('if the prompt writer fails, the original idea is drawn', async () => {
-  await ctx.api('PUT', '/v1/admin/image', { token: owner.token, body: { prompt_writer: true } });
-  const chat = (await ctx.api('POST', '/v1/chats', { token: owner.token, body: {} })).json;
-  llm.state.writerFail = true;
-  await sse(ctx, `/v1/chats/${chat.id}/messages`, { token: owner.token, method: 'POST', body: { text: 'DRAWME a car', stream: true } });
-  llm.state.writerFail = false;
-  assert.match(dt.state.requests.at(-1).prompt, /a red lexus at night/);
+  assert.equal((await ctx.api('GET', '/v1/admin/image/skills', { token: other.token })).status, 403);
 });
 
 test('Image Gen draws exactly what is typed; Enhance only rewrites the text with the rules', async () => {
@@ -257,28 +261,4 @@ test('Image Gen draws exactly what is typed; Enhance only rewrites the text with
   const only = (await ctx.api('GET', '/v1/chats?kind=imagegen', { token: owner.token })).json.chats;
   assert.deepEqual(only.map((c) => c.id), [chat.id]);
   await ctx.api('PUT', '/v1/imagegen/rules', { token: owner.token, body: { rules: '' } });
-});
-
-test('a skill can replace the built-in guide, and a short "let me see" after she describes where she is draws a picture', async () => {
-  await ctx.api('PUT', '/v1/admin/image', { token: owner.token, body: { provider: 'drawthings', url: dt.url, enabled: true, prompt_writer: true, style: '' } });
-  const a = (await ctx.api('POST', '/v1/assistants', { token: owner.token, body: { name: 'Zoe', persona: 'Chatty.', appearance: '25 year old woman, red hair' } })).json;
-  const md = '---\nname: MOSS prompt skill\ndescription: Prompts for MOSS-Image\nreplaces_guide: true\n---\n# MOSS rules\nWrite one cohesive caption. State an age.';
-  const up = await ctx.api('POST', `/v1/assistants/${a.id}/skills`, { token: owner.token, body: { markdown: md, filename: 'moss.md' } });
-  assert.equal(up.status, 201);
-  assert.equal(up.json.replaces_guide, true);
-  assert.equal((await ctx.api('PATCH', `/v1/assistants/${a.id}`, { token: owner.token, body: { image_skill_id: up.json.id } })).json.image_skill_id, up.json.id);
-  const chat = (await ctx.api('POST', '/v1/chats', { token: owner.token, body: { assistant_id: a.id } })).json;
-  const before = dt.state.requests.length;
-  await sse(ctx, `/v1/chats/${chat.id}/messages`, { token: owner.token, method: 'POST', body: { text: 'im just hanging out in the park right now!', stream: true } });
-  assert.equal(dt.state.requests.length, before);
-  await sse(ctx, `/v1/chats/${chat.id}/messages`, { token: owner.token, method: 'POST', body: { text: 'omg let me see!', stream: true } });
-  assert.equal(dt.state.requests.length, before + 1);
-  assert.match(llm.state.writerSeen.system, /MOSS rules/);
-  assert.doesNotMatch(llm.state.writerSeen.system, /FLUX\.2/);
-  assert.match(llm.state.writerSeen.system, /ONLY the final image prompt/);
-  // flipping the flag off puts the built-in guide back in front of the skill
-  assert.equal((await ctx.api('PATCH', `/v1/assistants/${a.id}/skills/${up.json.id}`, { token: owner.token, body: { replaces_guide: false } })).json.replaces_guide, false);
-  await sse(ctx, `/v1/chats/${chat.id}/messages`, { token: owner.token, method: 'POST', body: { text: 'pic pls', stream: true } });
-  assert.match(llm.state.writerSeen.system, /FLUX\.2/);
-  assert.match(llm.state.writerSeen.system, /MOSS rules/);
 });

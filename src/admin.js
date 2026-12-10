@@ -1,5 +1,5 @@
 import crypto from 'node:crypto';
-import { DEFAULT_PROMPT_GUIDE } from './imageprompts.js';
+import { parseFrontmatter } from './agents.js';
 import fs from 'node:fs';
 import { err, newId, now, iso, sha256hex, randomToken } from './util.js';
 import { hermesInstalledLocally, enableLocalHermesApi } from './hermes_local.js';
@@ -151,6 +151,20 @@ export function registerAdmin(r, app) {
     if (cap !== undefined) settings.set('search_monthly_cap', cap);
     return { ...search.status(), message };
   }, A);
+  // ----- image prompt skills: the instructions the picture-prompt writer follows (one is active) -----
+  r.get('/v1/admin/image/skills', () => ({ skills: images.skills.list(), active: images.skills.active.id }), A);
+  r.post('/v1/admin/image/skills', (c) => {
+    const b = c.body; let { name, body } = b;
+    if (typeof b.markdown === 'string') {
+      const m = parseFrontmatter(b.markdown);
+      body = m.body.trim() || b.markdown;
+      name = name || m.meta.name || String(b.filename ?? '').replace(/\.(md|markdown|txt)$/i, '') || (/^#\s+(.+)$/m.exec(body)?.[1] ?? '');
+    }
+    return created(images.skills.add({ name, body }));
+  }, A);
+  r.get('/v1/admin/image/skills/:id', (c) => images.skills.get(c.params.id), A);
+  r.patch('/v1/admin/image/skills/:id', (c) => images.skills.update(c.params.id, c.body), A);
+  r.delete('/v1/admin/image/skills/:id', (c) => { images.skills.remove(c.params.id); }, A);
   // ----- image generation (Draw Things) -----
   r.get('/v1/admin/image', () => images.status(), A);
   r.put('/v1/admin/image', async (c) => {
@@ -184,7 +198,11 @@ export function registerAdmin(r, app) {
     if (typeof b.negative_prompt === 'string') settings.set('image_negative', b.negative_prompt.slice(0, 2000));
     if (typeof b.style === 'string') settings.set('image_style', b.style.slice(0, 1000));
     if (typeof b.prompt_writer === 'boolean') settings.set('image_prompt_writer', b.prompt_writer);
-    if (typeof b.prompt_guide === 'string') settings.set('image_prompt_guide', b.prompt_guide.trim() === DEFAULT_PROMPT_GUIDE.trim() ? '' : b.prompt_guide.slice(0, 12000));
+    if (typeof b.active_skill === 'string') images.skills.setActive(b.active_skill);
+    if (typeof b.writer_tier === 'string') {
+      if (!['chat', 'fast', 'smart'].includes(b.writer_tier)) throw err(400, 'invalid_request', 'writer_tier must be chat, fast or smart');
+      settings.set('image_writer_tier', b.writer_tier);
+    }
     return { ...images.status(), message };
   }, A);
   // What the app's first-time setup needs to know.

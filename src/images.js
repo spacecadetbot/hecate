@@ -3,7 +3,8 @@
 // The model gets a generate_image tool; finished pictures are saved as attachments of the reply.
 import crypto from 'node:crypto';
 import { err, log } from './util.js';
-import { DEFAULT_PROMPT_GUIDE, ensureStyle } from './imageprompts.js';
+import { ensureStyle } from './imageprompts.js';
+import { ImageSkills } from './imageskills.js';
 
 export const IMAGE_GUIDE = `
 
@@ -111,12 +112,12 @@ function fillWorkflow(wf, prompt, negative) {
 }
 
 export class Images {
-  constructor({ settings, media }) { this.settings = settings; this.media = media; }
+  constructor({ settings, media, db }) { this.settings = settings; this.media = media; this.skills = new ImageSkills({ db, settings }); }
   get provider() { return this.settings.get('image_provider') === 'comfyui' ? 'comfyui' : 'drawthings'; }
   get urlKey() { return this.provider === 'comfyui' ? 'image_comfy_url' : 'image_url'; }
   get url() { return String(this.settings.get(this.urlKey) || '').replace(/\/+$/, ''); }
   get writerEnabled() { return this.settings.get('image_prompt_writer') !== false; }
-  get promptGuide() { return String(this.settings.get('image_prompt_guide') || '').trim() || DEFAULT_PROMPT_GUIDE; }
+  get writerTier() { const t = this.settings.get('image_writer_tier'); return t === 'fast' || t === 'smart' ? t : 'chat'; }
   get workflowSet() { return Boolean(this.settings.get('image_comfy_workflow')); }
   get available() { return Boolean(this.settings.get('image_enabled') && this.url && (this.provider !== 'comfyui' || this.workflowSet)); }
   status() {
@@ -132,8 +133,9 @@ export class Images {
       negative_prompt: this.settings.get('image_negative'),
       style: this.settings.get('image_style'),
       prompt_writer: this.writerEnabled,
-      prompt_guide: String(this.settings.get('image_prompt_guide') || ''),
-      default_prompt_guide: DEFAULT_PROMPT_GUIDE,
+      writer_tier: this.writerTier,
+      active_skill: this.skills.active.id,
+      skills: this.skills.list(),
     };
   }
   #workflowInfo() {

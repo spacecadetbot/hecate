@@ -301,22 +301,6 @@ paths:
       summary: Forget everything this assistant remembers
       parameters: [{ name: confirm, in: query, required: true, schema: { type: string, enum: ['true'] } }]
       responses: { '200': { description: Count, content: { application/json: { schema: { type: object, properties: { deleted: { type: integer } } } } } } }
-  /v1/assistants/{id}/skills:
-    parameters: [{ $ref: '#/components/parameters/Id' }]
-    get: { tags: [Assistants], summary: 'Photo-style skills (markdown) the picture-prompt writer follows for this assistant', description: 'Each skill has replaces_guide: true when it is used instead of the built-in FLUX.2 guide (PATCH or POST it, or put replaces_guide: true in the markdown front matter)', responses: { '200': { description: 'Skills without their text' } } }
-    post:
-      tags: [Assistants]
-      summary: 'Add a skill: either name/description/body, or markdown (an uploaded .md file, optional front matter name and description) with filename'
-      requestBody: { required: true, content: { application/json: { schema: { type: object, properties: { name: { type: string }, description: { type: string, description: When the writer should use it }, body: { type: string }, markdown: { type: string }, filename: { type: string } } } } } }
-      responses: { '201': { description: Skill with its text } }
-  /v1/assistants/{id}/skills/starter:
-    parameters: [{ $ref: '#/components/parameters/Id' }]
-    post: { tags: [Assistants], summary: 'Add the starter skills (front camera selfie, mirror selfie, selfie in bed) that are not there yet', responses: { '200': { description: All skills } } }
-  /v1/assistants/{id}/skills/{sid}:
-    parameters: [{ $ref: '#/components/parameters/Id' }, { name: sid, in: path, required: true, schema: { type: string } }]
-    get: { tags: [Assistants], summary: A skill with its text, responses: { '200': { description: Skill } } }
-    patch: { tags: [Assistants], summary: 'Change a skill (name, description, body, enabled)', responses: { '200': { description: Skill } } }
-    delete: { tags: [Assistants], summary: Delete a skill, responses: { '204': { description: Deleted } } }
   /v1/memories:
     get:
       tags: [Memory]
@@ -406,9 +390,21 @@ paths:
   /v1/admin/search:
     get: { tags: [Admin], summary: 'Web search settings and this month''s usage (the API key is never returned)', responses: { '200': { description: '{provider, enabled, key_set, results, max_per_reply, monthly_cap, used_this_month, month}' } } }
     put: { tags: [Admin], summary: 'Change web search settings. api_key is tested with one real search before it is saved; an empty string removes it.', requestBody: { content: { application/json: { schema: { type: object, properties: { api_key: { type: string }, enabled: { type: boolean }, results: { type: integer, minimum: 1, maximum: 20 }, max_per_reply: { type: integer, minimum: 1, maximum: 10 }, monthly_cap: { type: integer, minimum: 0 } } } } } }, responses: { '200': { description: Updated status plus a message }, '400': { $ref: '#/components/responses/Error' } } }
+  /v1/admin/image/skills:
+    get: { tags: [Admin], summary: 'Image prompt skills (the instructions the picture-prompt writer follows) and which one is active', responses: { '200': { description: 'skills (id, name, builtin, size) and active' } } }
+    post:
+      tags: [Admin]
+      summary: 'Add an image prompt skill: name and body, or markdown (an uploaded .md file with optional front matter name) with filename'
+      requestBody: { required: true, content: { application/json: { schema: { type: object, properties: { name: { type: string }, body: { type: string }, markdown: { type: string }, filename: { type: string } } } } } }
+      responses: { '201': { description: Skill with its text } }
+  /v1/admin/image/skills/{id}:
+    parameters: [{ $ref: '#/components/parameters/Id' }]
+    get: { tags: [Admin], summary: A skill with its text, responses: { '200': { description: Skill } } }
+    patch: { tags: [Admin], summary: 'Change a skill (name, body). The built-in FLUX.2 skill cannot be changed.', responses: { '200': { description: Skill } } }
+    delete: { tags: [Admin], summary: 'Delete a skill (if it was active, the built-in one becomes active)', responses: { '204': { description: Deleted } } }
   /v1/admin/image:
-    get: { tags: [Admin], summary: 'Image generation (Draw Things) settings', responses: { '200': { description: '{provider, enabled, url, workflow_set, workflow_info, width, height, steps, negative_prompt, style, prompt_writer, prompt_guide (empty = built-in), default_prompt_guide}' } } }
-    put: { tags: [Admin], summary: 'Change image generation settings. A new url is checked (anything answering counts) before it is saved; an empty string removes it. steps 0 = Draw Things default.', requestBody: { content: { application/json: { schema: { type: object, properties: { provider: { type: string, enum: [drawthings, comfyui], description: Switching turns image generation off until it is enabled again }, workflow: { type: string, description: 'ComfyUI workflow in API format (JSON text). {{prompt}} and {{negative}} placeholders are filled in; otherwise the positive prompt node is found automatically. Size and steps come from the workflow.' }, url: { type: string }, enabled: { type: boolean }, width: { type: integer, minimum: 256, maximum: 2048 }, height: { type: integer, minimum: 256, maximum: 2048 }, steps: { type: integer, minimum: 0, maximum: 150 }, negative_prompt: { type: string }, style: { type: string, description: Added to the end of every image prompt }, prompt_writer: { type: boolean, description: 'A short extra request writes the final picture prompt (default true)' }, prompt_guide: { type: string, description: 'How the prompt writer should write for your image model. Empty = the built-in FLUX.2 guide' } } } } } }, responses: { '200': { description: Updated settings plus a message }, '400': { $ref: '#/components/responses/Error' }, '502': { $ref: '#/components/responses/Error' } } }
+    get: { tags: [Admin], summary: 'Image generation (Draw Things) settings', responses: { '200': { description: '{provider, enabled, url, workflow_set, workflow_info, width, height, steps, negative_prompt, style, prompt_writer,  default_
+    put: { tags: [Admin], summary: 'Change image generation settings. A new url is checked (anything answering counts) before it is saved; an empty string removes it. steps 0 = Draw Things default.', requestBody: { content: { application/json: { schema: { type: object, properties: { provider: { type: string, enum: [drawthings, comfyui], description: Switching turns image generation off until it is enabled again }, workflow: { type: string, description: 'ComfyUI workflow in API format (JSON text). {{prompt}} and {{negative}} placeholders are filled in; otherwise the positive prompt node is found automatically. Size and steps come from the workflow.' }, url: { type: string }, enabled: { type: boolean }, width: { type: integer, minimum: 256, maximum: 2048 }, height: { type: integer, minimum: 256, maximum: 2048 }, steps: { type: integer, minimum: 0, maximum: 150 }, negative_prompt: { type: string }, style: { type: string, description: Added to the end of every image prompt }, prompt_writer: { type: boolean, description: 'A short extra request writes the final picture prompt (default true)' },  description: 'How the prompt writer should write for your image model. Empty = the built-in FLUX.2 guide' } } } } } }, responses: { '200': { description: Updated settings plus a message }, '400': { $ref: '#/components/responses/Error' }, '502': { $ref: '#/components/responses/Error' } } }
   /v1/admin/backup:
     post: { tags: [Admin], summary: Write a consistent database backup into the data directory, responses: { '200': { description: '{file, size}' } } }
   /openai/v1/models:
@@ -499,10 +495,10 @@ components:
       properties: { id: { type: string }, name: { type: string }, base_url: { type: string }, default_tier: { $ref: '#/components/schemas/Tier' }, enabled: { type: boolean }, status: { type: string }, latency_ms: { type: integer, nullable: true }, last_checked_at: { type: string, nullable: true }, last_ok_at: { type: string, nullable: true }, last_error: { type: string, nullable: true }, has_api_key: { type: boolean }, model_count: { type: integer } }
     Assistant:
       type: object
-      properties: { id: { type: string }, name: { type: string }, rules: { type: string }, persona: { type: string }, appearance: { type: string, description: Added to image prompts when the picture shows the assistant }, read_main_memory: { type: boolean }, image_skill_id: { type: string, nullable: true, description: 'Photo skill always used for pictures of this assistant; null = the writer picks' }, memory_every: { type: integer, description: 'Write memories after every N of your messages (0 = only when you say remember/forget or press the Memory button; default 8)' }, has_avatar: { type: boolean }, avatar_version: { type: integer, nullable: true }, created_at: { type: string, format: date-time }, updated_at: { type: string, format: date-time } }
+      properties: { id: { type: string }, name: { type: string }, rules: { type: string }, persona: { type: string }, appearance: { type: string, description: Added to image prompts when the picture shows the assistant }, read_main_memory: { type: boolean }, memory_every: { type: integer, description: 'Write memories after every N of your messages (0 = only when you say remember/forget or press the Memory button; default 8)' }, has_avatar: { type: boolean }, avatar_version: { type: integer, nullable: true }, created_at: { type: string, format: date-time }, updated_at: { type: string, format: date-time } }
     AssistantInput:
       type: object
-      properties: { name: { type: string }, rules: { type: string, description: Rules the assistant always follows (like a soul.md), always sent at the start of every chat }, persona: { type: string, description: Personality - who they are and how they talk }, appearance: { type: string }, read_main_memory: { type: boolean, description: Also read your main memory (default true); it only ever writes to its own }, memory_every: { type: integer, minimum: 0, maximum: 50, description: 'Default 8; 0 = only when asked' }, image_skill_id: { type: string, nullable: true } }
+      properties: { name: { type: string }, rules: { type: string, description: Rules the assistant always follows (like a soul.md), always sent at the start of every chat }, persona: { type: string, description: Personality - who they are and how they talk }, appearance: { type: string }, read_main_memory: { type: boolean, description: Also read your main memory (default true); it only ever writes to its own }, memory_every: { type: integer, minimum: 0, maximum: 50, description: 'Default 8; 0 = only when asked' }, }
     Agent:
       type: object
       properties: { id: { type: string }, kind: { type: string, enum: [native, hermes], description: 'native = a Hecate agent with a folder on the gateway' }, name: { type: string }, description: { type: string, nullable: true }, persona: { type: string, nullable: true }, tier: { type: string, nullable: true }, model_id: { type: string, nullable: true }, tools: { type: array, items: { type: string } }, hermes_profile: { type: string, description: 'Hidden from the UI; defaults to <user>--<agent>. The profile must exist in Hermes.' }, has_api_key: { type: boolean }, enabled: { type: boolean }, created_at: { type: string }, updated_at: { type: string } }

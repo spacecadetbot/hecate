@@ -4,8 +4,7 @@ import { Reply, created, openSSE, readBody } from './http.js';
 import { EVENT_TYPES, isTerminal } from './runs.js';
 import { TIERS } from './servers.js';
 import { MIME_BY_EXT } from './media.js';
-import { normalizeSettings, parseFrontmatter } from './agents.js';
-import { STARTER_SKILLS, DEFAULT_PROMPT_GUIDE } from './imageprompts.js';
+import { normalizeSettings } from './agents.js';
 import { makeZip } from './agentfs.js';
 
 const int = (v, d, min, max) => Math.min(max, Math.max(min, Number.isFinite(Number(v)) && v !== undefined && v !== '' ? Math.trunc(Number(v)) : d));
@@ -16,7 +15,7 @@ const str = (v, name, max = 200) => {
 };
 
 export function registerRoutes(r, app) {
-  const { db, config, auth, settings, registry, media, memory, runs, hermes, limiter, native } = app;
+  const { db, config, auth, settings, registry, media, memory, runs, hermes, limiter, native, images } = app;
 
   const chatPub = (c) => ({
     id: c.id, title: c.title, pinned: Boolean(c.pinned), agent_id: c.agent_id, assistant_id: c.assistant_id ?? null, model_prefs: parseJson(c.model_prefs, {}),
@@ -130,11 +129,11 @@ export function registerRoutes(r, app) {
     return created(chatPub(db.get('SELECT * FROM chats WHERE id = ?', id)));
   });
   // Image Gen: the person's own writing rules for the picture-only chat (empty = built-in FLUX.2 guide).
-  r.get('/v1/imagegen/rules', (c) => ({ rules: String(db.get('SELECT imagegen_rules AS r FROM users WHERE id = ?', c.user.id)?.r ?? ''), default_rules: DEFAULT_PROMPT_GUIDE }));
+  r.get('/v1/imagegen/rules', (c) => ({ rules: String(db.get('SELECT imagegen_rules AS r FROM users WHERE id = ?', c.user.id)?.r ?? ''), default_rules: images.skills.active.body, default_name: images.skills.active.name }));
   r.put('/v1/imagegen/rules', (c) => {
     const rules = c.body.rules === null || c.body.rules === undefined ? '' : str(c.body.rules, 'rules', 20000, { allowEmpty: true });
     db.run('UPDATE users SET imagegen_rules = ? WHERE id = ?', rules, c.user.id);
-    return { rules, default_rules: DEFAULT_PROMPT_GUIDE };
+    return { rules, default_rules: images.skills.active.body, default_name: images.skills.active.name };
   });
   r.post('/v1/imagegen/enhance', async (c) => runs.enhanceImagePrompt(c.user, { text: c.body.text, tier: c.body.tier && TIERS.includes(c.body.tier) ? c.body.tier : undefined }));
   r.get('/v1/chats/:id', (c) => chatPub(getChat(c.params.id, c.user)));
@@ -391,7 +390,7 @@ export function registerRoutes(r, app) {
 
   // ---------- assistants (characters: a persona, an appearance, and a private memory) ----------
   const avatarFile = (id) => `${config.dataDir}/avatars/${id}`;
-  const assistantPub = (a) => ({ id: a.id, name: a.name, rules: a.rules, persona: a.persona, appearance: a.appearance, read_main_memory: Boolean(a.read_main_memory), memory_every: a.memory_every ?? 8, image_skill_id: a.image_skill_id ?? null, has_avatar: Boolean(a.avatar_mime), avatar_version: a.avatar_updated_at ?? null, created_at: iso(a.created_at), updated_at: iso(a.updated_at) });
+  const assistantPub = (a) => ({ id: a.id, name: a.name, rules: a.rules, persona: a.persona, appearance: a.appearance, read_main_memory: Boolean(a.read_main_memory), memory_every: a.memory_every ?? 8, has_avatar: Boolean(a.avatar_mime), avatar_version: a.avatar_updated_at ?? null, created_at: iso(a.created_at), updated_at: iso(a.updated_at) });
   const getAssistant = (id, user) => {
     const a = db.get('SELECT * FROM assistants WHERE id = ?', id);
     if (!a || a.user_id !== user.id) throw err(404, 'not_found', 'Assistant not found');
@@ -417,66 +416,7 @@ export function registerRoutes(r, app) {
       'persona' in b ? str(b.persona ?? '', 'persona', 30000) : a.persona, 'appearance' in b ? str(b.appearance ?? '', 'appearance', 4000) : a.appearance,
       'read_main_memory' in b ? Boolean(b.read_main_memory) : a.read_main_memory,
       'memory_every' in b ? int(b.memory_every, 8, 0, 50) : a.memory_every, now(), a.id);
-    if ('image_skill_id' in b) {
-      const sid = b.image_skill_id || null;
-      if (sid && !db.get('SELECT id FROM image_skills WHERE id = ? AND assistant_id = ?', sid, a.id)) throw err(400, 'invalid_request', 'That skill does not belong to this assistant');
-      db.run('UPDATE assistants SET image_skill_id = ? WHERE id = ?', sid, a.id);
-    }
     return assistantPub(db.get('SELECT * FROM assistants WHERE id = ?', a.id));
-  });
-  // ---------- photo-style skills of an assistant: markdown the picture-prompt writer follows ----------
-  const skillPub = (s, full = false) => ({ id: s.id, name: s.name, description: s.description, enabled: Boolean(s.enabled), replaces_guide: Boolean(s.replaces_guide), size: s.body.length, ...(full ? { body: s.body } : {}), updated_at: iso(s.updated_at) });
-  const getSkill = (c) => {
-    const a = getAssistant(c.params.id, c.user);
-    const s = db.get('SELECT * FROM image_skills WHERE id = ? AND assistant_id = ?', c.params.sid, a.id);
-    if (!s) throw err(404, 'not_found', 'No such skill');
-    return s;
-  };
-  const addSkill = (a, user, { name, description, body, replaces_guide }) => {
-    if (db.get('SELECT COUNT(*) AS n FROM image_skills WHERE assistant_id = ?', a.id).n >= 30) throw err(400, 'too_many', 'An assistant can have up to 30 skills');
-    const nm = str(name ?? '', 'name', 80).trim();
-    if (!nm) throw err(400, 'invalid_request', 'name is required');
-    const id = newId('skl');
-    db.run('INSERT INTO image_skills(id, user_id, assistant_id, name, description, body, enabled, replaces_guide, created_at, updated_at) VALUES(?,?,?,?,?,?,?,?,?,?)',
-      id, user.id, a.id, nm, str(description ?? '', 'description', 600), str(body ?? '', 'body', 20000), 1, replaces_guide ? 1 : 0, now(), now());
-    return db.get('SELECT * FROM image_skills WHERE id = ?', id);
-  };
-  r.get('/v1/assistants/:id/skills', (c) => ({ skills: db.all('SELECT * FROM image_skills WHERE assistant_id = ? ORDER BY name COLLATE NOCASE', getAssistant(c.params.id, c.user).id).map((s) => skillPub(s)) }));
-  r.post('/v1/assistants/:id/skills/starter', (c) => {
-    const a = getAssistant(c.params.id, c.user);
-    const have = new Set(db.all('SELECT name FROM image_skills WHERE assistant_id = ?', a.id).map((s) => s.name));
-    for (const s of STARTER_SKILLS) if (!have.has(s.name)) addSkill(a, c.user, s);
-    return { skills: db.all('SELECT * FROM image_skills WHERE assistant_id = ? ORDER BY name COLLATE NOCASE', a.id).map((s) => skillPub(s)) };
-  });
-  r.post('/v1/assistants/:id/skills', (c) => {
-    const a = getAssistant(c.params.id, c.user); const b = c.body;
-    let { name, description, body, replaces_guide } = b;
-    // An uploaded markdown file: optional front matter (name, description) at the top, the rest is the skill.
-    if (typeof b.markdown === 'string') {
-      const m = parseFrontmatter(b.markdown);
-      body = m.body.trim() || b.markdown;
-      name = name || m.meta.name || String(b.filename ?? '').replace(/\.(md|markdown|txt)$/i, '') || (/^#\s+(.+)$/m.exec(body)?.[1] ?? '');
-      description = description ?? m.meta.description ?? '';
-      if (replaces_guide === undefined) replaces_guide = /^(true|yes|1)$/i.test(String(m.meta.replaces_guide ?? ''));
-    }
-    return created(skillPub(addSkill(a, c.user, { name, description, body, replaces_guide }), true));
-  });
-  r.get('/v1/assistants/:id/skills/:sid', (c) => skillPub(getSkill(c), true));
-  r.patch('/v1/assistants/:id/skills/:sid', (c) => {
-    const s = getSkill(c); const b = c.body;
-    const nm = 'name' in b ? str(b.name, 'name', 80).trim() : s.name;
-    if (!nm) throw err(400, 'invalid_request', 'name is required');
-    db.run('UPDATE image_skills SET name=?, description=?, body=?, enabled=?, replaces_guide=?, updated_at=? WHERE id=?', nm,
-      'description' in b ? str(b.description ?? '', 'description', 600) : s.description,
-      'body' in b ? str(b.body ?? '', 'body', 20000) : s.body, 'enabled' in b ? Boolean(b.enabled) : s.enabled, 'replaces_guide' in b ? (b.replaces_guide ? 1 : 0) : s.replaces_guide, now(), s.id);
-    return skillPub(db.get('SELECT * FROM image_skills WHERE id = ?', s.id), true);
-  });
-  r.delete('/v1/assistants/:id/skills/:sid', (c) => {
-    const s = getSkill(c);
-    db.tx(() => {
-      db.run('UPDATE assistants SET image_skill_id = NULL WHERE id = ? AND image_skill_id = ?', s.assistant_id, s.id);
-      db.run('DELETE FROM image_skills WHERE id = ?', s.id);
-    });
   });
   r.delete('/v1/assistants/:id', (c) => {
     const a = getAssistant(c.params.id, c.user);

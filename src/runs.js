@@ -2,7 +2,7 @@ import { SEARCH_GUIDE } from './search.js';
 import { IMAGE_GUIDE, IMAGE_FORCE, wantsImage, stripToolJunk } from './images.js';
 import { err, newId, now, iso, parseJson, log, truncate, sleep } from './util.js';
 import { streamChat, chatOnce, UpstreamError, CancelledError } from './llm.js';
-import { writeImagePrompt, ensureStyle, DEFAULT_PROMPT_GUIDE } from './imageprompts.js';
+import { writeImagePrompt } from './imageprompts.js';
 
 export const EVENT_TYPES = [
   'run.started', 'model.selected', 'model.fallback', 'attachment.processing', 'thinking.delta', 'thinking.done',
@@ -337,32 +337,44 @@ export class RunManager {
    * Draws one picture for this reply. When the prompt writer is on, a short separate request turns the chat model's idea into a
    * proper image prompt using the guide, the assistant's photo skills and its saved appearance. If that fails, the idea is used as it is.
    */
-  async #drawImage(entry, prompt, includesSelf) {
-    const asst = entry.chat.assistant_id ? this.db.get('SELECT id, name, appearance, image_skill_id FROM assistants WHERE id = ?', entry.chat.assistant_id) : null;
-    const appearance = asst && includesSelf ? String(asst.appearance ?? '').trim().replace(/\s+/g, ' ') : '';
-    const idea = prompt;
-    this.#emit(entry, 'tool.started', { tool_name: 'generate_image', preview: truncate(idea, 200) });
-    let final = appearance ? `${appearance}. ${idea}` : idea;
-    let usedSkills = [];
-    if (this.images.writerEnabled && entry.used) {
-      const c = entry.used;
-      const ask = (messages, { maxTokens = 500, temperature = 0.5 } = {}) => chatOnce({ baseUrl: c.server.base_url, headers: c.server.headers, signal: entry.abort.signal,
-        firstTokenTimeoutMs: this.config.firstTokenTimeoutMs, idleTimeoutMs: this.config.idleTimeoutMs,
-        body: { model: c.model.upstream_id, temperature, max_tokens: maxTokens, messages } });
-      const skills = asst ? this.db.all('SELECT id, name, description, body, enabled, replaces_guide FROM image_skills WHERE assistant_id = ? ORDER BY name COLLATE NOCASE', asst.id) : [];
-      const recent = this.db.all("SELECT role, text FROM messages WHERE chat_id = ? AND status = 'complete' AND text != '' ORDER BY seq DESC LIMIT 6", entry.chat.id).reverse();
-      try {
-        const out = await writeImagePrompt({ ask, guide: this.images.promptGuide, skills, forcedSkillId: asst?.image_skill_id ?? null,
-          intent: idea, appearance, recent, drawn: entry.drawnNote ?? '', required: String(this.images.settings.get('image_style') || '') });
-        if (out) { final = out.prompt; usedSkills = out.skills; }
-      } catch (e) { if (entry.abort.signal.aborted) throw e; log.info(`image prompt writer failed: ${e.message}`); }
+  /**
+   * Makes one picture. The writer (one request, following only the active image prompt skill) reads the conversation, works
+   * out what the picture shows, adds the assistant's appearance when she is in it, and writes the prompt; then the image
+   * generator draws it. `idea` is what the chat model asked for, or null when the person's own message triggered it.
+   */
+  async #drawImage(entry, idea, includesSelf) {
+    const asst = entry.chat.assistant_id ? this.db.get('SELECT id, name, appearance FROM assistants WHERE id = ?', entry.chat.assistant_id) : null;
+    const appearance = asst ? String(asst.appearance ?? '').trim().replace(/\s+/g, ' ') : '';
+    const userMsg = this.db.get('SELECT text FROM messages WHERE id = ?', entry.run.user_message_id);
+    const request = idea || String(userMsg?.text ?? '').trim();
+    this.#emit(entry, 'tool.started', { tool_name: 'generate_image', preview: truncate(request, 200) });
+    let final = null;
+    let skillName = '';
+    if (this.images.writerEnabled || !idea) {
+      const skill = this.images.skills.active;
+      skillName = skill.name;
+      // The writer can run on a stronger model than the one chatting: Settings > Image > "Prompt writer model".
+      let c = entry.used;
+      if (this.images.writerTier !== 'chat') c = this.registry.pick({ tier: this.images.writerTier, needs: {} })[0] ?? c;
+      if (c) {
+        const ask = (messages, { maxTokens = 1800, temperature = 0.7 } = {}) => chatOnce({ baseUrl: c.server.base_url, headers: c.server.headers, signal: entry.abort.signal,
+          firstTokenTimeoutMs: this.config.firstTokenTimeoutMs, idleTimeoutMs: this.config.idleTimeoutMs,
+          body: { model: c.model.upstream_id, temperature, max_tokens: maxTokens, messages } });
+        const conversation = this.db.all("SELECT role, text FROM messages WHERE chat_id = ? AND status = 'complete' AND text != '' AND id != ? ORDER BY seq DESC LIMIT 14", entry.chat.id, entry.run.message_id).reverse();
+        try {
+          final = await writeImagePrompt({ ask, skill: skill.body, request, conversation, assistantName: asst?.name ?? '', appearance, drawn: entry.drawnNote ?? '', fromChatModel: Boolean(idea) });
+        } catch (e) { if (entry.abort.signal.aborted) throw e; log.info(`image prompt writer failed: ${e.message}`); }
+      }
+    }
+    if (!final) {
+      // Writer off or failed. A prompt the chat model already wrote is still usable; the person's raw words are not.
+      if (!idea) { this.#emit(entry, 'tool.failed', { tool_name: 'generate_image', preview: 'The model could not write the picture prompt' }); return { ok: false, error: 'the model could not write the picture prompt' }; }
+      final = appearance && includesSelf ? `${appearance}. ${idea}` : idea;
     }
     try {
-      // The owner's always-add text is worked in by the writer; anything it left out is added here so it is never missing.
-      final = ensureStyle(final, String(this.images.settings.get('image_style') || ''));
-      await this.images.generate(final, { user: entry.user, messageId: entry.run.message_id, signal: entry.abort.signal, styleHandled: true });
+      await this.images.generate(final, { user: entry.user, messageId: entry.run.message_id, signal: entry.abort.signal });
       (entry.imagePrompts ??= []).push(final);
-      this.#emit(entry, 'tool.completed', { tool_name: 'generate_image', preview: truncate(final, 200), prompt: final, skills: usedSkills });
+      this.#emit(entry, 'tool.completed', { tool_name: 'generate_image', preview: truncate(final, 200), prompt: final, skills: skillName ? [skillName] : [] });
       return { ok: true };
     } catch (e) {
       if (entry.abort.signal.aborted) throw e;
@@ -370,36 +382,8 @@ export class RunManager {
       return { ok: false, error: e.message };
     }
   }
-  async #drawDirect(entry, c, messages) {
-    const assistant = Boolean(entry.chat.assistant_id);
-    const ask = [
-      'Do not answer the message above. Instead, write the prompt for an image generator that gives the person the picture they asked for.',
-      'Use the whole conversation to work out what "that", "it", "you" or "there" refer to (clothes, place, activity, mood) and include those specifics.',
-      'Write one detailed, concrete English description: subject, what they wear and do, setting, lighting, camera or art style. Unless a dark or moody scene was asked for, make it bright and well lit.',
-      assistant ? 'If the picture shows YOU (your face, body, outfit, or you somewhere), set includes_self to true and describe only the pose, outfit, setting and mood: your saved appearance is added automatically.' : '',
-      entry.drawnNote ?? '',
-      `Reply with ONLY a JSON object: {"prompt": "...", "includes_self": ${assistant ? 'true or false' : 'false'}}`,
-    ].filter(Boolean).join('\n');
-    const last = messages[messages.length - 1];
-    const lastWithAsk = typeof last.content === 'string'
-      ? { role: 'user', content: `${last.content}\n\n[${ask}]` }
-      : { role: 'user', content: [...last.content, { type: 'text', text: `[${ask}]` }] };
-    let out;
-    try {
-      out = await chatOnce({ baseUrl: c.server.base_url, headers: c.server.headers, signal: entry.abort.signal,
-        firstTokenTimeoutMs: this.config.firstTokenTimeoutMs, idleTimeoutMs: this.config.idleTimeoutMs,
-        body: { model: c.model.upstream_id, temperature: 0.5, messages: [...messages.slice(0, -1), lastWithAsk] } });
-    } catch (e) {
-      if (entry.abort.signal.aborted) throw e;
-      return null;
-    }
-    let prompt = ''; let self = false;
-    const s = out.indexOf('{'); const e2 = out.lastIndexOf('}');
-    if (s !== -1 && e2 > s) { try { const j = JSON.parse(out.slice(s, e2 + 1)); prompt = String(j.prompt ?? '').trim(); self = Boolean(j.includes_self); } catch { /* fall through */ } }
-    if (!prompt && out && !out.includes('{') && out.length < 1500) prompt = out.replace(/^["'\s]+|["'\s]+$/g, '');
-    if (!prompt) return null;
-    return this.#drawImage(entry, prompt, self);
-  }
+  /** The person asked for a picture: no separate "idea" step, the writer works from the conversation itself. */
+  async #drawDirect(entry) { return this.#drawImage(entry, null, false); }
   #statusReporter(entry) {
     return (a, status, detail) => this.#emit(entry, 'attachment.processing', { attachment_id: a.id, filename: a.filename, kind: a.kind, status, detail });
   }
@@ -430,7 +414,7 @@ export class RunManager {
     if (!idea) throw err(400, 'invalid_request', 'Type what you want first');
     const cands = this.registry.pick({ tier: tier ?? 'fast', thinkHarder: false, needs: {} });
     if (!cands.length) throw err(503, 'no_models', 'No model server is available. Add one in the admin settings and make sure it is running.');
-    const rules = String(this.db.get('SELECT imagegen_rules FROM users WHERE id = ?', user.id)?.imagegen_rules ?? '').trim() || DEFAULT_PROMPT_GUIDE;
+    const rules = String(this.db.get('SELECT imagegen_rules FROM users WHERE id = ?', user.id)?.imagegen_rules ?? '').trim() || this.images.skills.active.body;
     const system = `IMAGE PROMPT WRITER\n\n${rules}\n\nYou rewrite the person's text into the final image prompt. Keep everything they asked for and do not add subjects, people or objects they did not mention; only add detail about how it looks. Reply with ONLY the prompt as plain text: no preface, no quotes, no markdown, no explanation.`;
     let lastErr = null;
     for (const c of cands.slice(0, 2)) {
@@ -483,7 +467,7 @@ export class RunManager {
           // A clear request for a picture does not depend on the model choosing to call a tool: the gateway has the
           // model write the image prompt, draws it, and then lets the model answer in its own voice.
           const direct = params.image !== false && this.images.available && (params.force_image || wantsImage(userMsg.text, { assistant: Boolean(chat.assistant_id) }))
-            ? await this.#drawDirect(entry, c, messages) : null;
+            ? await this.#drawDirect(entry) : null;
           if (direct) {
             messages[0].content += direct.ok
               ? `\n\nYou just sent the user a picture and it is already shown in the chat. Reply in your normal voice with one or two short, plain sentences (for example a remark about the picture). Plain text only: no JSON, no code, no file names, no prompts, and do not describe how it was made.`

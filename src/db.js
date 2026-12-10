@@ -135,6 +135,16 @@ const MIGRATION_V10 = `
 ALTER TABLE assistants ADD COLUMN memory_every INTEGER NOT NULL DEFAULT 8;
 `;
 
+const MIGRATION_V14 = `
+CREATE TABLE image_prompt_skills (
+  id TEXT PRIMARY KEY,
+  name TEXT NOT NULL,
+  body TEXT NOT NULL DEFAULT '',
+  created_at INTEGER NOT NULL,
+  updated_at INTEGER NOT NULL
+);
+`;
+
 const MIGRATION_V13 = `
 ALTER TABLE image_skills ADD COLUMN replaces_guide INTEGER NOT NULL DEFAULT 0;
 `;
@@ -177,6 +187,7 @@ export function openDb(file) {
   if (v < 11) { db.exec('BEGIN'); db.exec(MIGRATION_V11); db.exec('PRAGMA user_version = 11'); db.exec('COMMIT'); }
   if (v < 12) { db.exec('BEGIN'); db.exec(MIGRATION_V12); db.exec('PRAGMA user_version = 12'); db.exec('COMMIT'); }
   if (v < 13) { db.exec('BEGIN'); db.exec(MIGRATION_V13); db.exec('PRAGMA user_version = 13'); db.exec('COMMIT'); }
+  if (v < 14) { db.exec('BEGIN'); db.exec(MIGRATION_V14); db.exec('PRAGMA user_version = 14'); db.exec('COMMIT'); }
 
   const cache = new Map();
   const st = (sql) => { let s = cache.get(sql); if (!s) { s = db.prepare(sql); cache.set(sql, s); } return s; };
