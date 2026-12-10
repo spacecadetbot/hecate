@@ -258,3 +258,27 @@ test('Image Gen draws exactly what is typed; Enhance only rewrites the text with
   assert.deepEqual(only.map((c) => c.id), [chat.id]);
   await ctx.api('PUT', '/v1/imagegen/rules', { token: owner.token, body: { rules: '' } });
 });
+
+test('a skill can replace the built-in guide, and a short "let me see" after she describes where she is draws a picture', async () => {
+  await ctx.api('PUT', '/v1/admin/image', { token: owner.token, body: { provider: 'drawthings', url: dt.url, enabled: true, prompt_writer: true, style: '' } });
+  const a = (await ctx.api('POST', '/v1/assistants', { token: owner.token, body: { name: 'Zoe', persona: 'Chatty.', appearance: '25 year old woman, red hair' } })).json;
+  const md = '---\nname: MOSS prompt skill\ndescription: Prompts for MOSS-Image\nreplaces_guide: true\n---\n# MOSS rules\nWrite one cohesive caption. State an age.';
+  const up = await ctx.api('POST', `/v1/assistants/${a.id}/skills`, { token: owner.token, body: { markdown: md, filename: 'moss.md' } });
+  assert.equal(up.status, 201);
+  assert.equal(up.json.replaces_guide, true);
+  assert.equal((await ctx.api('PATCH', `/v1/assistants/${a.id}`, { token: owner.token, body: { image_skill_id: up.json.id } })).json.image_skill_id, up.json.id);
+  const chat = (await ctx.api('POST', '/v1/chats', { token: owner.token, body: { assistant_id: a.id } })).json;
+  const before = dt.state.requests.length;
+  await sse(ctx, `/v1/chats/${chat.id}/messages`, { token: owner.token, method: 'POST', body: { text: 'im just hanging out in the park right now!', stream: true } });
+  assert.equal(dt.state.requests.length, before);
+  await sse(ctx, `/v1/chats/${chat.id}/messages`, { token: owner.token, method: 'POST', body: { text: 'omg let me see!', stream: true } });
+  assert.equal(dt.state.requests.length, before + 1);
+  assert.match(llm.state.writerSeen.system, /MOSS rules/);
+  assert.doesNotMatch(llm.state.writerSeen.system, /FLUX\.2/);
+  assert.match(llm.state.writerSeen.system, /ONLY the final image prompt/);
+  // flipping the flag off puts the built-in guide back in front of the skill
+  assert.equal((await ctx.api('PATCH', `/v1/assistants/${a.id}/skills/${up.json.id}`, { token: owner.token, body: { replaces_guide: false } })).json.replaces_guide, false);
+  await sse(ctx, `/v1/chats/${chat.id}/messages`, { token: owner.token, method: 'POST', body: { text: 'pic pls', stream: true } });
+  assert.match(llm.state.writerSeen.system, /FLUX\.2/);
+  assert.match(llm.state.writerSeen.system, /MOSS rules/);
+});

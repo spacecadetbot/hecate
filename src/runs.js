@@ -349,7 +349,7 @@ export class RunManager {
       const ask = (messages, { maxTokens = 500, temperature = 0.5 } = {}) => chatOnce({ baseUrl: c.server.base_url, headers: c.server.headers, signal: entry.abort.signal,
         firstTokenTimeoutMs: this.config.firstTokenTimeoutMs, idleTimeoutMs: this.config.idleTimeoutMs,
         body: { model: c.model.upstream_id, temperature, max_tokens: maxTokens, messages } });
-      const skills = asst ? this.db.all('SELECT id, name, description, body, enabled FROM image_skills WHERE assistant_id = ? ORDER BY name COLLATE NOCASE', asst.id) : [];
+      const skills = asst ? this.db.all('SELECT id, name, description, body, enabled, replaces_guide FROM image_skills WHERE assistant_id = ? ORDER BY name COLLATE NOCASE', asst.id) : [];
       const recent = this.db.all("SELECT role, text FROM messages WHERE chat_id = ? AND status = 'complete' AND text != '' ORDER BY seq DESC LIMIT 6", entry.chat.id).reverse();
       try {
         const out = await writeImagePrompt({ ask, guide: this.images.promptGuide, skills, forcedSkillId: asst?.image_skill_id ?? null,
@@ -482,7 +482,7 @@ export class RunManager {
           const tools = [];
           // A clear request for a picture does not depend on the model choosing to call a tool: the gateway has the
           // model write the image prompt, draws it, and then lets the model answer in its own voice.
-          const direct = params.image !== false && this.images.available && (params.force_image || wantsImage(userMsg.text))
+          const direct = params.image !== false && this.images.available && (params.force_image || wantsImage(userMsg.text, { assistant: Boolean(chat.assistant_id) }))
             ? await this.#drawDirect(entry, c, messages) : null;
           if (direct) {
             messages[0].content += direct.ok
@@ -501,7 +501,7 @@ export class RunManager {
           if (canImage && !direct) { if (entry.drawnNote) messages[0].content += `\n\n${entry.drawnNote}`; tools.push(this.images.tool({ assistant: Boolean(entry.chat.assistant_id) })); messages[0].content += IMAGE_GUIDE + (entry.chat.assistant_id ? '\nWhen the user asks to see you ("send me a photo of you", "show me what you are wearing"), set includes_self to true and describe only the pose, outfit, setting and mood: your saved appearance is added for you.' : '') + (params.force_image ? IMAGE_FORCE : ''); }
           if (tools.length) body.tools = tools;
           // When the person clearly asked for a picture, require the tool call so the prompt cannot end up in the reply as text.
-          if (canImage && !direct && (params.force_image || wantsImage(userMsg.text)) && !entry.noToolChoice) {
+          if (canImage && !direct && (params.force_image || wantsImage(userMsg.text, { assistant: Boolean(chat.assistant_id) })) && !entry.noToolChoice) {
             body.tool_choice = { type: 'function', function: { name: 'generate_image' } };
             entry.forcedTool = true;
           }

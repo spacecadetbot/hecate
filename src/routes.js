@@ -425,20 +425,20 @@ export function registerRoutes(r, app) {
     return assistantPub(db.get('SELECT * FROM assistants WHERE id = ?', a.id));
   });
   // ---------- photo-style skills of an assistant: markdown the picture-prompt writer follows ----------
-  const skillPub = (s, full = false) => ({ id: s.id, name: s.name, description: s.description, enabled: Boolean(s.enabled), size: s.body.length, ...(full ? { body: s.body } : {}), updated_at: iso(s.updated_at) });
+  const skillPub = (s, full = false) => ({ id: s.id, name: s.name, description: s.description, enabled: Boolean(s.enabled), replaces_guide: Boolean(s.replaces_guide), size: s.body.length, ...(full ? { body: s.body } : {}), updated_at: iso(s.updated_at) });
   const getSkill = (c) => {
     const a = getAssistant(c.params.id, c.user);
     const s = db.get('SELECT * FROM image_skills WHERE id = ? AND assistant_id = ?', c.params.sid, a.id);
     if (!s) throw err(404, 'not_found', 'No such skill');
     return s;
   };
-  const addSkill = (a, user, { name, description, body }) => {
+  const addSkill = (a, user, { name, description, body, replaces_guide }) => {
     if (db.get('SELECT COUNT(*) AS n FROM image_skills WHERE assistant_id = ?', a.id).n >= 30) throw err(400, 'too_many', 'An assistant can have up to 30 skills');
     const nm = str(name ?? '', 'name', 80).trim();
     if (!nm) throw err(400, 'invalid_request', 'name is required');
     const id = newId('skl');
-    db.run('INSERT INTO image_skills(id, user_id, assistant_id, name, description, body, enabled, created_at, updated_at) VALUES(?,?,?,?,?,?,?,?,?)',
-      id, user.id, a.id, nm, str(description ?? '', 'description', 600), str(body ?? '', 'body', 20000), 1, now(), now());
+    db.run('INSERT INTO image_skills(id, user_id, assistant_id, name, description, body, enabled, replaces_guide, created_at, updated_at) VALUES(?,?,?,?,?,?,?,?,?,?)',
+      id, user.id, a.id, nm, str(description ?? '', 'description', 600), str(body ?? '', 'body', 20000), 1, replaces_guide ? 1 : 0, now(), now());
     return db.get('SELECT * FROM image_skills WHERE id = ?', id);
   };
   r.get('/v1/assistants/:id/skills', (c) => ({ skills: db.all('SELECT * FROM image_skills WHERE assistant_id = ? ORDER BY name COLLATE NOCASE', getAssistant(c.params.id, c.user).id).map((s) => skillPub(s)) }));
@@ -450,24 +450,25 @@ export function registerRoutes(r, app) {
   });
   r.post('/v1/assistants/:id/skills', (c) => {
     const a = getAssistant(c.params.id, c.user); const b = c.body;
-    let { name, description, body } = b;
+    let { name, description, body, replaces_guide } = b;
     // An uploaded markdown file: optional front matter (name, description) at the top, the rest is the skill.
     if (typeof b.markdown === 'string') {
       const m = parseFrontmatter(b.markdown);
       body = m.body.trim() || b.markdown;
       name = name || m.meta.name || String(b.filename ?? '').replace(/\.(md|markdown|txt)$/i, '') || (/^#\s+(.+)$/m.exec(body)?.[1] ?? '');
       description = description ?? m.meta.description ?? '';
+      if (replaces_guide === undefined) replaces_guide = /^(true|yes|1)$/i.test(String(m.meta.replaces_guide ?? ''));
     }
-    return created(skillPub(addSkill(a, c.user, { name, description, body }), true));
+    return created(skillPub(addSkill(a, c.user, { name, description, body, replaces_guide }), true));
   });
   r.get('/v1/assistants/:id/skills/:sid', (c) => skillPub(getSkill(c), true));
   r.patch('/v1/assistants/:id/skills/:sid', (c) => {
     const s = getSkill(c); const b = c.body;
     const nm = 'name' in b ? str(b.name, 'name', 80).trim() : s.name;
     if (!nm) throw err(400, 'invalid_request', 'name is required');
-    db.run('UPDATE image_skills SET name=?, description=?, body=?, enabled=?, updated_at=? WHERE id=?', nm,
+    db.run('UPDATE image_skills SET name=?, description=?, body=?, enabled=?, replaces_guide=?, updated_at=? WHERE id=?', nm,
       'description' in b ? str(b.description ?? '', 'description', 600) : s.description,
-      'body' in b ? str(b.body ?? '', 'body', 20000) : s.body, 'enabled' in b ? Boolean(b.enabled) : s.enabled, now(), s.id);
+      'body' in b ? str(b.body ?? '', 'body', 20000) : s.body, 'enabled' in b ? Boolean(b.enabled) : s.enabled, 'replaces_guide' in b ? (b.replaces_guide ? 1 : 0) : s.replaces_guide, now(), s.id);
     return skillPub(db.get('SELECT * FROM image_skills WHERE id = ?', s.id), true);
   });
   r.delete('/v1/assistants/:id/skills/:sid', (c) => {

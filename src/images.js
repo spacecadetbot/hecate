@@ -16,9 +16,15 @@ Build the prompt from the whole conversation, not just the last message. If the 
 The picture appears in the chat on its own after the tool runs, so afterwards reply with at most a short sentence in your normal voice. If the tool reports a failure, tell the user plainly what went wrong.`;
 
 /** True when a message clearly asks to be shown a picture ("send me a pic", "let me see you in that"). Used to make the model call the tool. */
-export function wantsImage(text) {
+export function wantsImage(text, { assistant = false } = {}) {
   const t = String(text ?? '').toLowerCase();
   if (!t.trim() || t.length > 600) return false;
+  // With an assistant, short reactions like "omg let me see!" or "pic?" answer something she just said: the picture is of
+  // what she described, which the prompt step works out from the conversation.
+  if (assistant && t.length <= 80 && !/\bhow\b|\bwhat is\b|\bexplain\b|\bwhy\b/.test(t)) {
+    if (/\b(let me see|lemme see|lemme look|can i see|could i see|i wanna see|i want to see|i need to see|show me|send it|send one|send me one|see it|see that|see you)\b/.test(t)) return true;
+    if (/^\W*(omg\W+|yes\W+|ok\W+|ooh\W+)?(a )?(pic|pics|photo|photos|selfie|picture)\b[\s\w!?.,]*$/.test(t) && t.split(/\s+/).length <= 5) return true;
+  }
   if (/\bhow (do|to|can|should|would|does)\b|\bwhat is\b|\bexplain\b/.test(t)) return false;
   const noun = /\b(pic|pics|picture|pictures|photo|photos|selfie|selfies|image|images|snap|portrait)\b/;
   const ask = /\b(send|show|give|take|make|generate|draw|create|let me see|can i see|could i see|i need to see|i want to see|i'd like to see|lemme see)\b/;

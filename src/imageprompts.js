@@ -138,7 +138,13 @@ export async function writeImagePrompt({ ask, guide, skills = [], forcedSkillId 
       chosen = (Array.isArray(nums) ? nums : []).map((n) => usable[Number(n) - 1]).filter(Boolean).slice(0, 2);
     } catch (e) { if (e?.cancelled || e?.name === 'AbortError') throw e; /* no skill: the guide alone still helps */ }
   }
-  const system = `IMAGE PROMPT WRITER\n\n${guide}${chosen.length ? `\n\nPHOTO STYLE SKILLS. Follow these closely for this picture:\n\n${chosen.map((s) => truncate(s.body, 6000)).join('\n\n---\n\n')}` : ''}`;
+  // A skill marked "replaces the guide" (for example a model maker's own prompting skill) is the whole instruction set:
+  // the built-in FLUX.2 guide is left out so the two never disagree.
+  const base = chosen.find((s) => s.replaces_guide);
+  const extra = chosen.filter((s) => s !== base);
+  const system = base
+    ? `IMAGE PROMPT WRITER\n\n${truncate(base.body, 20000)}${extra.length ? `\n\nEXTRA STYLE NOTES:\n\n${extra.map((s) => truncate(s.body, 6000)).join('\n\n---\n\n')}` : ''}\n\nYou are called by an app, not a person: reply with ONLY the final image prompt as plain text. No preface, no explanation, no alternatives, no markdown.`
+    : `IMAGE PROMPT WRITER\n\n${guide}${chosen.length ? `\n\nPHOTO STYLE SKILLS. Follow these closely for this picture:\n\n${chosen.map((s) => truncate(s.body, 6000)).join('\n\n---\n\n')}` : ''}`;
   const user = [
     recent.length ? `Recent conversation (for context only; do not continue it):\n${recent.map((m) => `${m.role}: ${truncate(m.text, 500)}`).join('\n')}` : '',
     `What the picture should show:\n${truncate(intent, 2000)}`,
@@ -148,7 +154,7 @@ export async function writeImagePrompt({ ask, guide, skills = [], forcedSkillId 
     'Write the image prompt now.',
   ].filter(Boolean).join('\n\n');
   let out;
-  try { out = await ask([{ role: 'system', content: system }, { role: 'user', content: user }], { maxTokens: 700, temperature: 0.7 }); }
+  try { out = await ask([{ role: 'system', content: system }, { role: 'user', content: user }], { maxTokens: 1100, temperature: 0.7 }); }
   catch (e) { if (e?.cancelled || e?.name === 'AbortError') throw e; return null; }
   const prompt = clean(out);
   if (prompt.length < 40 || prompt.length > 4000) return null;

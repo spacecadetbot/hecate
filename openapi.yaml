@@ -303,7 +303,7 @@ paths:
       responses: { '200': { description: Count, content: { application/json: { schema: { type: object, properties: { deleted: { type: integer } } } } } } }
   /v1/assistants/{id}/skills:
     parameters: [{ $ref: '#/components/parameters/Id' }]
-    get: { tags: [Assistants], summary: 'Photo-style skills (markdown) the picture-prompt writer follows for this assistant', responses: { '200': { description: 'Skills without their text' } } }
+    get: { tags: [Assistants], summary: 'Photo-style skills (markdown) the picture-prompt writer follows for this assistant', description: 'Each skill has replaces_guide: true when it is used instead of the built-in FLUX.2 guide (PATCH or POST it, or put replaces_guide: true in the markdown front matter)', responses: { '200': { description: 'Skills without their text' } } }
     post:
       tags: [Assistants]
       summary: 'Add a skill: either name/description/body, or markdown (an uploaded .md file, optional front matter name and description) with filename'
